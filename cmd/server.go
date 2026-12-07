@@ -7,12 +7,13 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"sync"
 	"syscall"
 
+	"errors"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/wyx2685/v2node/conf"
-	"github.com/wyx2685/v2node/core"
 	"github.com/wyx2685/v2node/limiter"
 	"github.com/wyx2685/v2node/node"
 )
@@ -51,23 +52,7 @@ func serverHandle(_ *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("load config file failed: %w", err)
 	}
-	switch c.LogConfig.Level {
-	case "debug":
-		log.SetLevel(log.DebugLevel)
-	case "info":
-		log.SetLevel(log.InfoLevel)
-	case "warn", "warning":
-		log.SetLevel(log.WarnLevel)
-	case "error":
-		log.SetLevel(log.ErrorLevel)
-	}
-	if c.LogConfig.Output != "" {
-		f, err := os.OpenFile(c.LogConfig.Output, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-		if err != nil {
-			log.WithField("err", err).Error("Open log file failed, using stdout instead")
-		}
-		log.SetOutput(f)
-	}
+	configureLogging(c.LogConfig)
 	// Enable pprof if configured
 	if c.PprofPort != 0 {
 		go func() {
@@ -79,33 +64,29 @@ func serverHandle(_ *cobra.Command, _ []string) error {
 	}
 	//init limiter
 	limiter.Init()
-	//get node info
-	nodes, err := node.New(c.NodeConfigs)
-	if err != nil {
-		return fmt.Errorf("get node info failed: %w", err)
+	fileChanged := make(chan struct{}, 1)
+	reload := newReloadQueue()
+	running := make(map[nodeKey]*node.Runtime)
+	defer func() {
+		for _, n := range running {
+			if err := n.Close(); err != nil {
+				log.WithError(err).Error("Close node")
+			}
+		}
+	}()
+	if err := reconcile(c, running, reload); err != nil {
+		log.WithError(err).Error("Start nodes")
+		if len(running) == 0 {
+			return err
+		}
 	}
-	log.Info("Got nodes info from server")
-	//core
-	var reloadCh = make(chan struct{}, 1)
-	v2core := core.New(c)
-	v2core.ReloadCh = reloadCh
-	err = v2core.Start(nodes.NodeInfos)
-	if err != nil {
-		return fmt.Errorf("start core failed: %w", err)
-	}
-	defer func() { v2core.Close() }()
-	//node
-	err = nodes.Start(c.NodeConfigs, v2core)
-	if err != nil {
-		return fmt.Errorf("run nodes failed: %w", err)
-	}
-	defer func() { nodes.Close() }()
+
 	log.Info("Nodes started")
 	if watch {
 		// On file change, just signal reload; do not run reload concurrently here
 		err = c.Watch(config, func() {
 			select {
-			case reloadCh <- struct{}{}:
+			case fileChanged <- struct{}{}:
 			default: // drop if a reload is already queued
 			}
 		})
@@ -124,78 +105,127 @@ func serverHandle(_ *cobra.Command, _ []string) error {
 		case <-osSignals:
 			log.Info("收到退出信号，正在关闭程序...")
 			return nil
-		case <-reloadCh:
-			log.Info("收到重启信号，正在重新加载配置...")
-			if err := reload(config, &nodes, &v2core); err != nil {
-				log.WithField("err", err).Panic("重启失败")
+		case <-reload.wake:
+			for k := range reload.take() {
+				if current := running[k]; current != nil {
+					if err := reloadNode(current.Config, current.Log, running, reload); err != nil {
+						log.WithError(err).Error("Reload node")
+					}
+				}
 			}
-			log.Info("重启成功")
+		case <-fileChanged:
+			log.Info("收到重启信号，正在重新加载配置...")
+			candidate := conf.New()
+			if err := candidate.LoadFromPath(config); err != nil {
+				log.WithError(err).Error("Read candidate config")
+				continue
+			}
+			if err := reconcile(candidate, running, reload); err != nil {
+				log.WithError(err).Error("Reload nodes")
+			} else if candidate.LogConfig != c.LogConfig {
+				configureLogging(candidate.LogConfig)
+				c.LogConfig = candidate.LogConfig
+			}
 		}
 	}
 }
 
-func reload(config string, nodes **node.Node, v2core **core.V2Core) error {
-	// Preserve old reload channel so new core continues to receive signals
-	var oldReloadCh chan struct{}
-	if *v2core != nil {
-		oldReloadCh = (*v2core).ReloadCh
-	}
+type nodeKey struct {
+	host string
+	id   int
+}
 
-	if err := (*nodes).Close(); err != nil {
-		return err
+func reconcile(c *conf.Conf, running map[nodeKey]*node.Runtime, reload *reloadQueue) error {
+	wanted := make(map[nodeKey]bool)
+	for _, n := range c.NodeConfigs {
+		k := nodeKey{n.APIHost, n.NodeID}
+		if wanted[k] {
+			return fmt.Errorf("duplicate node %d", n.NodeID)
+		}
+		wanted[k] = true
 	}
-
-	if err := (*v2core).Close(); err != nil {
-		return err
-	}
-
-	newConf := conf.New()
-	if err := newConf.LoadFromPath(config); err != nil {
-		return err
-	}
-
-	switch newConf.LogConfig.Level {
-	case "debug":
-		log.SetLevel(log.DebugLevel)
-	case "info":
-		log.SetLevel(log.InfoLevel)
-	case "warn", "warning":
-		log.SetLevel(log.WarnLevel)
-	case "error":
-		log.SetLevel(log.ErrorLevel)
-	}
-	if newConf.LogConfig.Output != "" {
-		f, err := os.OpenFile(newConf.LogConfig.Output, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	var failures error
+	for _, n := range c.NodeConfigs {
+		err := reloadNode(n, c.LogConfig, running, reload)
 		if err != nil {
-			log.WithField("err", err).Error("Open log file failed, using stdout instead")
-		} else {
-			// 关闭旧的日志文件（如果是文件）
-			if oldWriter, ok := log.StandardLogger().Out.(*os.File); ok && oldWriter != os.Stdout && oldWriter != os.Stderr {
-				oldWriter.Close()
-			}
-			log.SetOutput(f)
+			failures = errors.Join(failures, fmt.Errorf("node %d: %w", n.NodeID, err))
 		}
 	}
-
-	newNodes, err := node.New(newConf.NodeConfigs)
-	if err != nil {
-		return err
+	if failures == nil {
+		for k, n := range running {
+			if !wanted[k] {
+				failures = errors.Join(failures, n.Close())
+				delete(running, k)
+			}
+		}
 	}
+	return failures
+}
 
-	newCore := core.New(newConf)
-	// Reattach reload channel
-	newCore.ReloadCh = oldReloadCh
-	if err := newCore.Start(newNodes.NodeInfos); err != nil {
-		return err
+func configureLogging(cfg conf.LogConfig) {
+	if level, err := log.ParseLevel(cfg.Level); err == nil {
+		log.SetLevel(level)
 	}
-
-	if err := newNodes.Start(newConf.NodeConfigs, newCore); err != nil {
-		return err
+	output := os.Stderr
+	if cfg.Output != "" {
+		f, err := os.OpenFile(cfg.Output, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+		if err != nil {
+			log.WithError(err).Error("Open log file")
+			return
+		}
+		output = f
 	}
+	previous := log.StandardLogger().Out
+	log.SetOutput(output)
+	if f, ok := previous.(*os.File); ok && f != os.Stderr && f != os.Stdout {
+		f.Close()
+	}
+}
 
-	*nodes = newNodes
-	*v2core = newCore
+type reloadQueue struct {
+	mu      sync.Mutex
+	pending map[nodeKey]bool
+	wake    chan struct{}
+}
 
-	runtime.GC()
-	return nil
+func newReloadQueue() *reloadQueue {
+	return &reloadQueue{pending: make(map[nodeKey]bool), wake: make(chan struct{}, 1)}
+}
+func (q *reloadQueue) add(k nodeKey) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.pending[k] = true
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+func (q *reloadQueue) take() map[nodeKey]bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	keys := q.pending
+	q.pending = make(map[nodeKey]bool)
+	return keys
+}
+func reloadNode(n conf.NodeConfig, logging conf.LogConfig, running map[nodeKey]*node.Runtime, reload *reloadQueue) error {
+	k := nodeKey{n.APIHost, n.NodeID}
+	old := running[k]
+	next, err := node.Prepare(n, logging, func() { reload.add(k) }, old)
+	if err == nil && old != next {
+		if old != nil {
+			if closeErr := old.Close(); closeErr != nil {
+				log.WithError(closeErr).Error("Close previous node")
+			}
+		}
+		err = next.Activate()
+		if err == nil {
+			running[k] = next
+		} else if old != nil {
+			if restoreErr := old.Restore(); restoreErr != nil {
+				delete(running, k)
+				err = errors.Join(err, restoreErr)
+			}
+		}
+	}
+	return err
 }

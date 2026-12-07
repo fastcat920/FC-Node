@@ -109,7 +109,7 @@ func (v *V2Core) addFCN(tag string, info *panel.NodeInfo) error {
 	}
 	tlsConfig, err := fcnCertificateConfig(info.Common.CertInfo)
 	if err != nil {
-		return fmt.Errorf("FCN certificate: %w", err)
+		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &fcnNode{users: make(map[string]*fcnAccount), cancel: cancel, done: make(chan struct{})}

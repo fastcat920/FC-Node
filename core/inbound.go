@@ -148,6 +148,11 @@ func buildInbound(nodeInfo *panel.NodeInfo, tag string) (*core.InboundHandlerCon
 				},
 				RejectUnknownSNI: nodeInfo.Common.CertInfo.RejectUnknownSni,
 			}
+			if ci := nodeInfo.Common.CertInfo; ci.CertMode == "remote" {
+				cert := in.StreamSetting.TLSSettings.Certs[0]
+				cert.CertFile, cert.KeyFile = "", ""
+				cert.CertStr, cert.KeyStr = []string{ci.TlsCert}, []string{ci.TlsKey}
+			}
 			if nodeInfo.Type == "hysteria2" || nodeInfo.Type == "tuic" {
 				alpnList := &coreConf.StringList{"h3"}
 				in.StreamSetting.TLSSettings.ALPN = alpnList

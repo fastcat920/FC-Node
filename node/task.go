@@ -12,19 +12,21 @@ import (
 )
 
 func (c *Controller) startTasks(node *panel.NodeInfo) {
+	if cfg := c.conf.GeoData; cfg.GeoSite.URL != "" || cfg.GeoIP.URL != "" {
+		c.geoPeriodic = &task.Task{Name: "refreshGeo", Interval: geoInterval(cfg), Execute: func(context.Context) error { c.server.RequestReload(); return nil }}
+		_ = c.geoPeriodic.Start(false)
+	}
 	// fetch node info task
 	c.nodeInfoMonitorPeriodic = &task.Task{
 		Name:     "nodeInfoMonitor",
 		Interval: node.PullInterval,
 		Execute:  c.nodeInfoMonitor,
-		ReloadCh: c.server.ReloadCh,
 	}
 	// fetch user list task
 	c.userReportPeriodic = &task.Task{
 		Name:     "reportUserTrafficTask",
 		Interval: node.PushInterval,
 		Execute:  c.reportUserTrafficTask,
-		ReloadCh: c.server.ReloadCh,
 	}
 	log.WithField("tag", c.tag).Info("Start monitor node status")
 	// delay to start nodeInfoMonitor
@@ -39,7 +41,6 @@ func (c *Controller) startTasks(node *panel.NodeInfo) {
 				Name:     "renewCertTask",
 				Interval: time.Hour * 24,
 				Execute:  c.renewCertTask,
-				ReloadCh: c.server.ReloadCh,
 			}
 			log.WithField("tag", c.tag).Info("Start renew cert")
 			// delay to start renewCert
@@ -59,20 +60,12 @@ func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
 			"tag": c.tag,
 			"err": err,
 		}).Error("Get node info failed")
-		return nil
 	}
-	if newN != nil {
+	if newN != nil || c.apiClient.ConfigHash() != c.appliedConfig {
 		log.WithFields(log.Fields{
 			"tag": c.tag,
 		}).Error("Got new node info, reload")
-		if c.server.ReloadCh != nil {
-			select {
-			case c.server.ReloadCh <- struct{}{}:
-			default:
-			}
-		} else {
-			log.Panic("Reload failed")
-		}
+		c.server.RequestReload()
 	}
 	log.WithField("tag", c.tag).Debug("Node info no change")
 
@@ -101,7 +94,7 @@ func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
 			"tag": c.tag,
 			"err": err,
 		}).Error("Get alive list failed")
-		return nil
+
 	}
 
 	// update alive list
@@ -110,6 +103,7 @@ func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
 	}
 	// node no changed, check users
 	if newU == nil {
+		c.confirmUsers()
 		log.WithField("tag", c.tag).Debug("User list no change")
 		return nil
 	}
@@ -117,6 +111,8 @@ func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
 		if err := c.replaceFCNV3Users(newU); err != nil {
 			c.apiClient.InvalidateUserListETag()
 			log.WithField("tag", c.tag).WithError(err).Error("Replace FCN v3 users failed")
+		} else {
+			c.confirmUsers()
 		}
 		return nil
 	}
@@ -129,6 +125,7 @@ func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
 				"tag": c.tag,
 				"err": err,
 			}).Error("Delete users failed")
+			c.apiClient.RetryUserList()
 			return nil
 		}
 	}
@@ -144,6 +141,7 @@ func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
 				"tag": c.tag,
 				"err": err,
 			}).Error("Add users failed")
+			c.apiClient.RetryUserList()
 			return nil
 		}
 	}
@@ -152,6 +150,7 @@ func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
 		c.limiter.UpdateUser(c.tag, added, deleted, modified)
 	}
 	c.userList = newU
+	c.confirmUsers()
 	log.WithField("tag", c.tag).Infof("%d user deleted, %d user added, %d user modified", len(deleted), len(added), len(modified))
 	return nil
 }

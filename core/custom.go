@@ -2,7 +2,9 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
+	"net/url"
 	"strings"
 
 	panel "github.com/wyx2685/v2node/api/v2board"
@@ -79,9 +81,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 	}
 
 	for _, info := range infos {
-		if len(info.Common.Routes) == 0 {
-			continue
-		}
+
 		for _, route := range info.Common.Routes {
 			switch route.Action {
 			case "dns":
@@ -106,7 +106,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				}
 				rawRule, err := json.Marshal(rule)
 				if err != nil {
-					continue
+					return nil, nil, nil, err
 				}
 				coreRouterConfig.RuleList = append(coreRouterConfig.RuleList, rawRule)
 			case "block_ip":
@@ -117,7 +117,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				}
 				rawRule, err := json.Marshal(rule)
 				if err != nil {
-					continue
+					return nil, nil, nil, err
 				}
 				coreRouterConfig.RuleList = append(coreRouterConfig.RuleList, rawRule)
 			case "block_port":
@@ -128,7 +128,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				}
 				rawRule, err := json.Marshal(rule)
 				if err != nil {
-					continue
+					return nil, nil, nil, err
 				}
 				coreRouterConfig.RuleList = append(coreRouterConfig.RuleList, rawRule)
 			case "protocol":
@@ -139,7 +139,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				}
 				rawRule, err := json.Marshal(rule)
 				if err != nil {
-					continue
+					return nil, nil, nil, err
 				}
 				coreRouterConfig.RuleList = append(coreRouterConfig.RuleList, rawRule)
 			case "route":
@@ -149,7 +149,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				outbound := &coreConf.OutboundDetourConfig{}
 				err := json.Unmarshal([]byte(*route.ActionValue), outbound)
 				if err != nil {
-					continue
+					return nil, nil, nil, err
 				}
 				rule := map[string]interface{}{
 					"inboundTag":  info.Tag,
@@ -158,7 +158,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				}
 				rawRule, err := json.Marshal(rule)
 				if err != nil {
-					continue
+					return nil, nil, nil, err
 				}
 				coreRouterConfig.RuleList = append(coreRouterConfig.RuleList, rawRule)
 				if hasOutboundWithTag(coreOutboundConfig, outbound.Tag) {
@@ -166,7 +166,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				}
 				custom_outbound, err := outbound.Build()
 				if err != nil {
-					continue
+					return nil, nil, nil, err
 				}
 				coreOutboundConfig = append(coreOutboundConfig, custom_outbound)
 			case "route_ip":
@@ -176,7 +176,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				outbound := &coreConf.OutboundDetourConfig{}
 				err := json.Unmarshal([]byte(*route.ActionValue), outbound)
 				if err != nil {
-					continue
+					return nil, nil, nil, err
 				}
 				rule := map[string]interface{}{
 					"inboundTag":  info.Tag,
@@ -185,7 +185,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				}
 				rawRule, err := json.Marshal(rule)
 				if err != nil {
-					continue
+					return nil, nil, nil, err
 				}
 				coreRouterConfig.RuleList = append(coreRouterConfig.RuleList, rawRule)
 				if hasOutboundWithTag(coreOutboundConfig, outbound.Tag) {
@@ -193,7 +193,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				}
 				custom_outbound, err := outbound.Build()
 				if err != nil {
-					continue
+					return nil, nil, nil, err
 				}
 				coreOutboundConfig = append(coreOutboundConfig, custom_outbound)
 			case "default_out":
@@ -203,7 +203,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				outbound := &coreConf.OutboundDetourConfig{}
 				err := json.Unmarshal([]byte(*route.ActionValue), outbound)
 				if err != nil {
-					continue
+					return nil, nil, nil, err
 				}
 				rule := map[string]interface{}{
 					"inboundTag":  info.Tag,
@@ -212,7 +212,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				}
 				rawRule, err := json.Marshal(rule)
 				if err != nil {
-					continue
+					return nil, nil, nil, err
 				}
 				coreRouterConfig.RuleList = append(coreRouterConfig.RuleList, rawRule)
 				if hasOutboundWithTag(coreOutboundConfig, outbound.Tag) {
@@ -220,7 +220,7 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 				}
 				custom_outbound, err := outbound.Build()
 				if err != nil {
-					continue
+					return nil, nil, nil, err
 				}
 				coreOutboundConfig = append(coreOutboundConfig, custom_outbound)
 			default:
@@ -228,6 +228,41 @@ func GetCustomConfig(infos []*panel.NodeInfo) (*dns.Config, []*core.OutboundHand
 			}
 		}
 	}
+	var dnsRoutes []json.RawMessage
+	implicitResolver := true
+	for _, info := range infos {
+		if len(info.Common.DNS) == 0 {
+			continue
+		}
+		if implicitResolver {
+			coreDnsConfig.Servers = coreDnsConfig.Servers[1:]
+			implicitResolver = false
+		}
+		for i, up := range info.Common.DNS {
+			via := up.Via
+			if via == "" {
+				via = "Default"
+			}
+			if via == "dns_out" || !hasOutboundWithTag(coreOutboundConfig, via) {
+				return nil, nil, nil, fmt.Errorf("DNS upstream %d: invalid outbound %q", i, via)
+			}
+			if net.ParseIP(up.Address) == nil {
+				u, err := url.Parse(up.Address)
+				if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "tcp") {
+					return nil, nil, nil, fmt.Errorf("DNS upstream %d: expected IP address, tcp:// or https:// URL", i)
+				}
+			}
+			tag := fmt.Sprintf("%s/dns/%d", info.Tag, i)
+			server := &coreConf.NameServerConfig{Address: &coreConf.Address{Address: xnet.ParseAddress(up.Address)}, Port: up.Port, Domains: up.Domains, SkipFallback: len(up.Domains) > 0, Tag: tag}
+			coreDnsConfig.Servers = append(coreDnsConfig.Servers, server)
+			rule, err := json.Marshal(map[string]any{"inboundTag": []string{tag}, "outboundTag": via})
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			dnsRoutes = append(dnsRoutes, rule)
+		}
+	}
+	coreRouterConfig.RuleList = append(dnsRoutes, coreRouterConfig.RuleList...)
 	DnsConfig, err := coreDnsConfig.Build()
 	if err != nil {
 		return nil, nil, nil, err

@@ -136,14 +136,18 @@ type UserTraffic struct {
 }
 
 // ReportUserTraffic reports the user traffic
-func (c *Client) ReportUserTraffic(ctx context.Context, userTraffic []UserTraffic) error {
+func (c *Client) ReportUserTraffic(ctx context.Context, userTraffic []UserTraffic, batchID ...string) error {
 	data := make(map[int][2]int64, len(userTraffic))
 	for _, user := range userTraffic {
 		usage := data[user.UID]
 		data[user.UID] = [2]int64{usage[0] + user.Upload, usage[1] + user.Download}
 	}
 	const path = "/api/v1/server/UniProxy/push"
-	response, err := c.client.R().
+	req := c.trafficClient.R()
+	if len(batchID) > 0 {
+		req.SetHeader("X-Traffic-Batch-ID", batchID[0])
+	}
+	response, err := req.
 		SetContext(ctx).
 		SetBody(data).
 		ForceContentType("application/json").
@@ -174,3 +178,5 @@ func (c *Client) ReportNodeOnlineUsers(ctx context.Context, data *map[int][]stri
 
 	return nil
 }
+
+func (c *Client) RetryUserList() { c.userEtag = "" }

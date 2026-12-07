@@ -34,3 +34,16 @@ func (v *V2Core) DelNode(tag string) error {
 	}
 	return nil
 }
+
+func ValidateInbound(info *panel.NodeInfo) error {
+	if info.Type == "fcn-v3" {
+		_, err := fcnV3Certificate(info.Common.CertInfo)
+		return err
+	}
+	if isFCN(info.Type) {
+		_, err := fcnCertificateConfig(info.Common.CertInfo)
+		return err
+	}
+	_, err := buildInbound(info, info.Tag)
+	return err
+}
