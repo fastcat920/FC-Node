@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/wyx2685/v2node/conf"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -32,11 +33,12 @@ type NodeInfo struct {
 }
 
 type CommonNode struct {
-	Protocol   string      `json:"protocol"`
-	ListenIP   string      `json:"listen_ip"`
-	ServerPort int         `json:"server_port"`
-	Routes     []Route     `json:"routes"`
-	BaseConfig *BaseConfig `json:"base_config"`
+	DNS        []conf.DNSUpstream `json:"catnode_dns"`
+	Protocol   string             `json:"protocol"`
+	ListenIP   string             `json:"listen_ip"`
+	ServerPort int                `json:"server_port"`
+	Routes     []Route            `json:"routes"`
+	BaseConfig *BaseConfig        `json:"base_config"`
 	//vless vmess trojan
 	Tls                  int         `json:"tls"`
 	TlsSettings          TlsSettings `json:"tls_settings"`
@@ -136,13 +138,14 @@ func (c *Client) GetNodeInfo(ctx context.Context) (node *NodeInfo, err error) {
 	if r.StatusCode() == 304 {
 		return nil, nil
 	}
+	if r.StatusCode() != 200 {
+		return nil, fmt.Errorf("node config HTTP %d", r.StatusCode())
+	}
 	hash := sha256.Sum256(r.Body())
 	newBodyHash := hex.EncodeToString(hash[:])
 	if c.responseBodyHash == newBodyHash {
 		return nil, nil
 	}
-	c.responseBodyHash = newBodyHash
-	c.nodeEtag = r.Header().Get("ETag")
 
 	if r != nil {
 		defer func() {
@@ -204,16 +207,27 @@ func (c *Client) GetNodeInfo(ctx context.Context) (node *NodeInfo, err error) {
 		cm.CertInfo.TlsCert = cm.TlsSettings.TlsCert
 		cm.CertInfo.TlsKey = cm.TlsSettings.TlsKey
 	}
+	if cm.BaseConfig == nil {
+		return nil, fmt.Errorf("missing base_config")
+	}
 	// set interval
 	node.PushInterval = intervalToTime(cm.BaseConfig.PushInterval)
 	node.PullInterval = intervalToTime(cm.BaseConfig.PullInterval)
 
 	node.Common = cm
 
+	if node.PullInterval <= 0 || node.PushInterval <= 0 {
+		return nil, fmt.Errorf("invalid panel intervals")
+	}
+	c.responseBodyHash = newBodyHash
+	c.nodeEtag = r.Header().Get("ETag")
 	return node, nil
 }
 
 func intervalToTime(i interface{}) time.Duration {
+	if i == nil {
+		return 0
+	}
 	switch reflect.TypeOf(i).Kind() {
 	case reflect.Int:
 		return time.Duration(i.(int)) * time.Second
@@ -223,7 +237,7 @@ func intervalToTime(i interface{}) time.Duration {
 	case reflect.Float64:
 		return time.Duration(i.(float64)) * time.Second
 	default:
-		return time.Duration(reflect.ValueOf(i).Int()) * time.Second
+		return 0
 	}
 }
 
@@ -254,3 +268,5 @@ func (t TlsSettings) PrimaryServerName() string {
 	}
 	return serverNames[0]
 }
+
+func (c *Client) ConfigHash() string { return c.responseBodyHash }

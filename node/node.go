@@ -2,60 +2,113 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"reflect"
+	"slices"
 
 	log "github.com/sirupsen/logrus"
 	panel "github.com/wyx2685/v2node/api/v2board"
 	"github.com/wyx2685/v2node/conf"
 	"github.com/wyx2685/v2node/core"
+	"github.com/wyx2685/v2node/limiter"
 )
 
-type Node struct {
-	controllers []*Controller
-	NodeInfos   []*panel.NodeInfo
+// Each panel node owns its routing, listeners, accounting and background tasks.
+type Runtime struct {
+	Config     conf.NodeConfig
+	Log        conf.LogConfig
+	Hash       string
+	geo        *geoSnapshot
+	controller *Controller
+	core       *core.V2Core
 }
 
-func New(nodes []conf.NodeConfig) (*Node, error) {
-	n := &Node{
-		controllers: make([]*Controller, len(nodes)),
-		NodeInfos:   make([]*panel.NodeInfo, len(nodes)),
+func Prepare(config conf.NodeConfig, logging conf.LogConfig, reload func(), current *Runtime) (*Runtime, error) {
+	api, err := panel.New(&config)
+	if err != nil {
+		return nil, err
 	}
-	for i, node := range nodes {
-		p, err := panel.New(&node)
+	info, err := api.GetNodeInfo(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, fmt.Errorf("panel returned no initial configuration")
+	}
+	var geo *geoSnapshot
+	// On process restart, use the last accepted snapshot before refreshing remotely.
+	if current == nil {
+		geo, err = prepareGeo(&config, true)
+		if errors.Is(err, os.ErrNotExist) {
+			geo, err = prepareGeo(&config, false)
+		}
+	} else {
+		geo, err = prepareGeo(&config, false)
 		if err != nil {
+			updateErr := err
+			geo, err = prepareGeo(&config, true)
+			if err != nil {
+				return nil, updateErr
+			}
+			log.WithError(updateErr).WithField("node", config.NodeID).Warn("Using accepted Geo files after refresh failure")
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if current != nil && current.Hash == api.ConfigHash() && current.Log == logging && reflect.DeepEqual(current.Config, config) && sameGeo(current.geo, geo) {
+		if err := geo.commit(); err != nil {
 			return nil, err
 		}
-		info, err := p.GetNodeInfo(context.Background())
-		if err != nil {
-			return nil, err
-		}
-		n.controllers[i] = NewController(p, &node, info)
-		n.NodeInfos[i] = info
+		return current, nil
 	}
-	return n, nil
+	if config.DNS != nil {
+		info.Common.DNS = slices.Clone(config.DNS)
+		for i := range info.Common.DNS {
+			info.Common.DNS[i].Domains = slices.Clone(info.Common.DNS[i].Domains)
+		}
+	}
+	geo.bind(info)
+	c := NewController(api, &config, info)
+	if err = c.Prepare(); err != nil {
+		return nil, err
+	}
+	v := core.New(&conf.Conf{LogConfig: logging})
+	v.RequestReload = reload
+	if err = v.Start([]*panel.NodeInfo{info}); err != nil {
+		return nil, err
+	}
+	return &Runtime{Config: config, Log: logging, Hash: api.ConfigHash(), geo: geo, controller: c, core: v}, nil
 }
 
-func (n *Node) Start(nodes []conf.NodeConfig, core *core.V2Core) error {
-	for i, node := range nodes {
-		err := n.controllers[i].Start(core)
-		if err != nil {
-			return fmt.Errorf("start node controller [%s-%d] error: %s",
-				node.APIHost,
-				node.NodeID,
-				err)
-		}
+func (r *Runtime) Activate() error {
+	if err := r.controller.Start(r.core); err != nil {
+		limiter.DeleteLimiter(r.controller.tag)
+		r.core.Close()
+		return err
+	}
+	if err := r.geo.commit(); err != nil {
+		log.WithError(err).Error("Persist accepted Geo snapshot")
 	}
 	return nil
 }
+func (r *Runtime) Close() error { return errors.Join(r.controller.Close(), r.core.Close()) }
 
-func (n *Node) Close() error {
-	var err error
-	for _, c := range n.controllers {
-		if err = c.Close(); err != nil {
-			log.Errorf("close controller failed: %v", err)
-			return err
-		}
+func (r *Runtime) Restore() error {
+	v := core.New(&conf.Conf{LogConfig: r.Log})
+	v.RequestReload = r.core.RequestReload
+	if err := v.Start([]*panel.NodeInfo{r.controller.info}); err != nil {
+		return err
 	}
-	n.controllers = nil
-	return nil
+	r.core = v
+	return r.Activate()
+}
+
+func sameGeo(a, b *geoSnapshot) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return reflect.DeepEqual(a.Files, b.Files)
 }

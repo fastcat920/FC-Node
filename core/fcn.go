@@ -40,19 +40,10 @@ func (v *V2Core) fcnNode(tag string) *fcnNode {
 	return v.fcnNodes[tag]
 }
 func (v *V2Core) addFCN(tag string, info *panel.NodeInfo) error {
-	if info.Security != panel.Tls || info.Common.CertInfo == nil {
-		return fmt.Errorf("FCN requires a TLS certificate")
-	}
 	ci := info.Common.CertInfo
-	var cert tls.Certificate
-	var err error
-	if ci.CertMode == "remote" {
-		cert, err = tls.X509KeyPair([]byte(ci.TlsCert), []byte(ci.TlsKey))
-	} else {
-		cert, err = tls.LoadX509KeyPair(ci.CertFile, ci.KeyFile)
-	}
+	cert, err := fcnCertificate(info)
 	if err != nil {
-		return fmt.Errorf("FCN certificate: %w", err)
+		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &fcnNode{users: make(map[string]*fcnAccount), cancel: cancel, done: make(chan struct{})}
@@ -175,4 +166,22 @@ func (n *fcnNode) delUsers(users []panel.UserInfo) {
 			}
 		}
 	}
+}
+
+func fcnCertificate(info *panel.NodeInfo) (tls.Certificate, error) {
+	if info.Security != panel.Tls || info.Common.CertInfo == nil {
+		return tls.Certificate{}, fmt.Errorf("FCN requires a TLS certificate")
+	}
+	ci := info.Common.CertInfo
+	var cert tls.Certificate
+	var err error
+	if ci.CertMode == "remote" {
+		cert, err = tls.X509KeyPair([]byte(ci.TlsCert), []byte(ci.TlsKey))
+	} else {
+		cert, err = tls.LoadX509KeyPair(ci.CertFile, ci.KeyFile)
+	}
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("FCN certificate: %w", err)
+	}
+	return cert, nil
 }

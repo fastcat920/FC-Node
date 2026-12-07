@@ -26,16 +26,16 @@ type AddUsersParams struct {
 }
 
 type V2Core struct {
-	fcnMu      sync.Mutex
-	fcnNodes   map[string]*fcnNode
-	Config     *conf.Conf
-	ReloadCh   chan struct{}
-	access     sync.Mutex
-	Server     *core.Instance
-	users      *UserMap
-	ihm        inbound.Manager
-	ohm        outbound.Manager
-	dispatcher *dispatcher.DefaultDispatcher
+	fcnMu         sync.Mutex
+	fcnNodes      map[string]*fcnNode
+	Config        *conf.Conf
+	RequestReload func()
+	access        sync.Mutex
+	Server        *core.Instance
+	users         *UserMap
+	ihm           inbound.Manager
+	ohm           outbound.Manager
+	dispatcher    *dispatcher.DefaultDispatcher
 }
 
 type UserMap struct {
@@ -56,8 +56,13 @@ func New(config *conf.Conf) *V2Core {
 func (v *V2Core) Start(infos []*panel.NodeInfo) error {
 	v.access.Lock()
 	defer v.access.Unlock()
-	v.Server = getCore(v.Config, infos)
+	var err error
+	v.Server, err = getCore(v.Config, infos)
+	if err != nil {
+		return err
+	}
 	if err := v.Server.Start(); err != nil {
+		v.Server.Close()
 		return err
 	}
 	v.ihm = v.Server.GetFeature(inbound.ManagerType()).(inbound.Manager)
@@ -87,7 +92,7 @@ func (v *V2Core) Close() error {
 	return nil
 }
 
-func getCore(c *conf.Conf, infos []*panel.NodeInfo) *core.Instance {
+func getCore(c *conf.Conf, infos []*panel.NodeInfo) (*core.Instance, error) {
 	// Log Config
 	coreLogConfig := &coreConf.LogConfig{
 		LogLevel:  c.LogConfig.Level,
@@ -97,7 +102,7 @@ func getCore(c *conf.Conf, infos []*panel.NodeInfo) *core.Instance {
 	// Custom config
 	dnsConfig, outBoundConfig, routeConfig, err := GetCustomConfig(infos)
 	if err != nil {
-		log.WithField("err", err).Panic("failed to build custom config")
+		return nil, err
 	}
 	// Inbound config
 	var inBoundConfig []*core.InboundHandlerConfig
@@ -132,8 +137,8 @@ func getCore(c *conf.Conf, infos []*panel.NodeInfo) *core.Instance {
 	}
 	server, err := core.New(config)
 	if err != nil {
-		log.WithField("err", err).Panic("failed to create instance")
+		return nil, err
 	}
 	log.Info("Xray Core Version: ", core.Version())
-	return server
+	return server, nil
 }

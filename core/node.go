@@ -31,3 +31,12 @@ func (v *V2Core) DelNode(tag string) error {
 	}
 	return nil
 }
+
+func ValidateInbound(info *panel.NodeInfo) error {
+	if isFCN(info.Type) {
+		_, err := fcnCertificate(info)
+		return err
+	}
+	_, err := buildInbound(info, info.Tag)
+	return err
+}

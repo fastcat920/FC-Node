@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 	panel "github.com/wyx2685/v2node/api/v2board"
@@ -15,6 +16,9 @@ import (
 
 type Controller struct {
 	pendingTraffic          []panel.UserTraffic
+	trafficDir              string
+	appliedConfig           string
+	confirmedAt             time.Time
 	server                  *core.V2Core
 	apiClient               *panel.Client
 	tag                     string
@@ -26,6 +30,7 @@ type Controller struct {
 	nodeInfoMonitorPeriodic *task.Task
 	userReportPeriodic      *task.Task
 	renewCertPeriodic       *task.Task
+	geoPeriodic             *task.Task
 }
 
 // NewController return a Node controller with default parameters.
@@ -38,10 +43,8 @@ func NewController(api *panel.Client, conf *conf.NodeConfig, info *panel.NodeInf
 	return controller
 }
 
-// Start implement the Start() function of the service interface
-func (c *Controller) Start(x *core.V2Core) error {
-	// Init Core
-	c.server = x
+// Prepare validates the panel snapshot before replacing a running listener.
+func (c *Controller) Prepare() error {
 	var err error
 	// First fetch Node Info
 	node := c.info
@@ -52,6 +55,10 @@ func (c *Controller) Start(x *core.V2Core) error {
 		}
 		node = c.info
 	}
+	c.appliedConfig = c.apiClient.ConfigHash()
+	if err := c.initTraffic(); err != nil {
+		return err
+	}
 	// Update user
 	c.userList, err = c.apiClient.GetUserList(context.Background())
 	if err != nil {
@@ -60,23 +67,34 @@ func (c *Controller) Start(x *core.V2Core) error {
 	if len(c.userList) == 0 {
 		return errors.New("add users error: not have any user")
 	}
+	c.confirmedAt = time.Now()
 	c.aliveMap, err = c.apiClient.GetUserAlive(context.Background())
 	if err != nil {
 		return fmt.Errorf("failed to get user alive list: %s", err)
 	}
 	c.tag = node.Tag
 
-	// add limiter
-	l := limiter.AddLimiter(c.info.Type, c.tag, c.userList, c.aliveMap)
-	c.limiter = l
 	if node.Security == panel.Tls {
 		err = c.requestCert()
 		if err != nil {
 			return fmt.Errorf("request cert error: %s", err)
 		}
 	}
+	return core.ValidateInbound(node)
+}
+func (c *Controller) Start(x *core.V2Core) error {
+	c.server = x
+	node := c.info
+	if ci := node.Common.CertInfo; node.Security == panel.Tls && ci.CertMode == "remote" {
+		if err := writePair(ci.CertFile, ci.KeyFile, []byte(ci.TlsCert), []byte(ci.TlsKey)); err != nil {
+			return err
+		}
+	}
+	l := limiter.AddLimiter(node.Type, c.tag, c.userList, c.aliveMap)
+	c.limiter = l
+	c.updateDeadline()
 	// Add new tag
-	err = c.server.AddNode(c.tag, node)
+	err := c.server.AddNode(c.tag, node)
 	if err != nil {
 		return fmt.Errorf("add new node error: %s", err)
 	}
@@ -94,19 +112,41 @@ func (c *Controller) Start(x *core.V2Core) error {
 	return nil
 }
 
-// Close implement the Close() function of the service interface
+func (c *Controller) confirmUsers() {
+	c.confirmedAt = time.Now()
+	c.updateDeadline()
+}
+func (c *Controller) updateDeadline() {
+	if d := c.conf.MaxUserStaleness; d > 0 {
+		c.limiter.UserDeadline.Store(c.confirmedAt.Add(d).UnixNano())
+	}
+}
+
+// Close stops polling before sealing the final traffic batch.
 func (c *Controller) Close() error {
-	limiter.DeleteLimiter(c.tag)
+
 	if c.nodeInfoMonitorPeriodic != nil {
 		c.nodeInfoMonitorPeriodic.Close()
 	}
 	if c.userReportPeriodic != nil {
 		c.userReportPeriodic.Close()
 	}
+	if c.geoPeriodic != nil {
+		c.geoPeriodic.Close()
+	}
 	if c.renewCertPeriodic != nil {
 		c.renewCertPeriodic.Close()
 	}
 	err := c.server.DelNode(c.tag)
+	limiter.DeleteLimiter(c.tag)
+	if len(c.pendingTraffic) > 0 {
+		if e := c.saveTraffic(0); e != nil {
+			return errors.Join(err, e)
+		}
+	}
+	if flushErr := c.saveTraffic(0); flushErr != nil {
+		err = errors.Join(err, flushErr)
+	}
 	if err != nil {
 		return fmt.Errorf("del node error: %s", err)
 	}

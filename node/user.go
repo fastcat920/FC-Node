@@ -16,27 +16,21 @@ func (c *Controller) reportUserTrafficTask(ctx context.Context) (err error) {
 		devicemin = c.info.Common.BaseConfig.DeviceOnlineMinTraffic
 	}
 	userTraffic := c.pendingTraffic
-	if len(userTraffic) == 0 {
-		userTraffic, _ = c.server.GetUserTrafficSlice(c.tag, reportmin)
-	}
-	c.pendingTraffic = userTraffic
-	if len(userTraffic) > 0 {
-		err = c.apiClient.ReportUserTraffic(ctx, userTraffic)
+	if len(userTraffic) == 0 && c.server != nil {
+		userTraffic, err = c.server.GetUserTrafficSlice(c.tag, reportmin)
 		if err != nil {
-			log.WithFields(log.Fields{
-				"tag": c.tag,
-				"err": err,
-			}).Info("Report user traffic failed")
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return err
-			}
-		} else {
-			c.pendingTraffic = nil
-			log.WithField("tag", c.tag).Infof("Report %d users traffic", len(userTraffic))
-			//log.WithField("tag", c.tag).Debugf("User traffic: %+v", userTraffic)
+			return err
+		}
+		c.pendingTraffic = userTraffic
+	}
+	if len(userTraffic) > 0 {
+		if err = c.saveTraffic(reportmin); err != nil {
+			return err
 		}
 	}
-
+	if err = c.sendTraffic(ctx); err != nil {
+		return err
+	}
 	if onlineDevice, err := c.limiter.GetOnlineDevice(); err != nil {
 		log.WithFields(log.Fields{
 			"tag": c.tag,

@@ -52,6 +52,9 @@ func (c *Client) GetUserList(ctx context.Context) ([]UserInfo, error) {
 	if r.StatusCode() == 304 {
 		return nil, nil
 	}
+	if r.StatusCode() != 200 {
+		return nil, fmt.Errorf("user list HTTP %d", r.StatusCode())
+	}
 	userlist := &UserListBody{}
 	if strings.Contains(r.Header().Get("Content-Type"), "application/x-msgpack") {
 		decoder := msgpack.NewDecoder(r.RawResponse.Body)
@@ -130,13 +133,17 @@ type UserTraffic struct {
 }
 
 // ReportUserTraffic reports the user traffic
-func (c *Client) ReportUserTraffic(ctx context.Context, userTraffic []UserTraffic) error {
+func (c *Client) ReportUserTraffic(ctx context.Context, userTraffic []UserTraffic, batchID ...string) error {
 	data := make(map[int][]int64, len(userTraffic))
 	for i := range userTraffic {
 		data[userTraffic[i].UID] = []int64{userTraffic[i].Upload, userTraffic[i].Download}
 	}
 	const path = "/api/v1/server/UniProxy/push"
-	response, err := c.client.R().
+	req := c.trafficClient.R()
+	if len(batchID) > 0 {
+		req.SetHeader("X-Traffic-Batch-ID", batchID[0])
+	}
+	response, err := req.
 		SetContext(ctx).
 		SetBody(data).
 		ForceContentType("application/json").
@@ -167,3 +174,5 @@ func (c *Client) ReportNodeOnlineUsers(ctx context.Context, data *map[int][]stri
 
 	return nil
 }
+
+func (c *Client) RetryUserList() { c.userEtag = "" }

@@ -150,19 +150,11 @@ func (l *Lego) writeCert(certificates *certificate.Resource) error {
 	if err != nil {
 		return fmt.Errorf("check path error: %s", err)
 	}
-	err = os.WriteFile(l.parseParams(l.config.CertFile), certificates.Certificate, 0644)
-	if err != nil {
-		return err
-	}
 	err = checkPath(l.config.KeyFile)
 	if err != nil {
 		return fmt.Errorf("check path error: %s", err)
 	}
-	err = os.WriteFile(l.parseParams(l.config.KeyFile), certificates.PrivateKey, 0644)
-	if err != nil {
-		return err
-	}
-	return nil
+	return writePair(l.parseParams(l.config.CertFile), l.parseParams(l.config.KeyFile), certificates.Certificate, certificates.PrivateKey)
 }
 
 type User struct {
