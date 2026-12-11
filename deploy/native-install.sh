@@ -36,6 +36,8 @@ install -d -m 700 "$config_dir"
 # Existing native certificates default to this shared directory.
 install -d -m 700 /etc/v2node
 umask 077
+exec 8>/run/lock/fc-node-manager.lock
+flock -n 8 || { echo "另一个节点管理操作正在运行。" >&2; exit 1; }
 exec 9>"$config_dir/install.lock"
 flock -x 9
 unit=/etc/systemd/system/$service.service
@@ -92,3 +94,10 @@ if ! { systemctl daemon-reload && systemctl restart "$service" &&
   exit 1
 fi
 echo "fc-node 节点 $node_id 已启动；协议、证书、账号和计量参数均由面板同步。请按面板协议放行对应的 TCP 或 UDP 端口。"
+
+# Install the same verified binary as the interactive management command.
+install -d -m 755 /usr/local/bin
+manager_stage=$(mktemp /usr/local/bin/.fc-node.XXXXXX)
+install -m 755 "$config_dir/fc-node" "$manager_stage"
+mv -f -- "$manager_stage" /usr/local/bin/fc-node
+echo "输入 fc-node 打开节点管理菜单。"

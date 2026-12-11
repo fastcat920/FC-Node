@@ -8,11 +8,11 @@ import (
 	"reflect"
 	"slices"
 
-	log "github.com/sirupsen/logrus"
 	panel "github.com/fastcat920/FC-Node/api/v2board"
 	"github.com/fastcat920/FC-Node/conf"
 	"github.com/fastcat920/FC-Node/core"
 	"github.com/fastcat920/FC-Node/limiter"
+	log "github.com/sirupsen/logrus"
 )
 
 // Each panel node owns its routing, listeners, accounting and background tasks.
@@ -112,3 +112,6 @@ func sameGeo(a, b *geoSnapshot) bool {
 	}
 	return reflect.DeepEqual(a.Files, b.Files)
 }
+
+// ClosePrepared closes a validated candidate without starting node listeners.
+func (r *Runtime) ClosePrepared() error { return r.core.Close() }

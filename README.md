@@ -57,3 +57,41 @@ GitHub 仓库为 fastcat920/FC-Node，程序命令为 fc-node，版本输出使�
 安装器检测到旧的 catnode-native-ID 服务或目录时，会继续使用该安装位置。
 旧面板下发的 catnode_dns 字段继续兼容，新字段为 fc_node_dns。
 已存在的 catnode-geo 缓存继续复用。
+
+## 服务器管理
+
+安装新发行包后，在 Linux systemd 服务器执行 `sudo fc-node` 打开管理菜单。
+管理入口位于 `/usr/local/bin/fc-node`，可以选择节点后查看状态、启停、日志、
+更新、回退、配置检查和卸载。旧的 `catnode-native-ID.service` 会自动识别。
+
+```bash
+fc-node status
+fc-node version --all
+fc-node logs --instance catnode-native-100 --follow
+sudo fc-node restart --instance catnode-native-100
+sudo fc-node check -c /etc/catnode/native-100/config.json
+sudo fc-node update --instance catnode-native-100
+sudo fc-node update --all --version vX.Y.Z
+sudo fc-node rollback --instance catnode-native-100
+sudo fc-node uninstall --instance catnode-native-100
+```
+
+`--instance` 使用 status 显示的完整实例名，也接受 .service 后缀。
+无参数命令在终端显示菜单，在脚本或管道中显示帮助。
+菜单中的“添加节点”下载最新正式 Release，安装器隐藏输入面板 Token。
+同一 ID 已存在时拒绝添加，避免覆盖另一个面板的节点。
+
+更新解析确定的 Release 标签并显示发布时间，校验安装包 SHA-256 和程序版本，
+用新程序检查现有配置后替换。原程序保存为同目录的 `.previous`。
+原本停止的服务保持停止；运行中的服务更新后会检查连续数次 active 状态，
+失败时恢复旧程序。批量更新遇到失败立即停止，已完成的节点保留各自回退文件。
+这项启动检查不能替代客户端的实际连通测试。回退旧版缺少 check 命令时，
+使用当前管理程序校验配置，启动失败仍会恢复当前版本。
+
+check 会连接面板验证用户、证书、Geo 数据、DNS 和路由，可能创建节点缓存，
+自动证书模式也可能执行证书申请；它不会启动代理入站监听器。
+version --all 分别查询磁盘程序和运行进程版本，显示程序路径与可用的构建提交信息。
+
+卸载默认保留配置、证书与待上报流量。加 `--purge` 会删除整个实例目录，
+两种模式都需要输入实例完整名称确认。管理入口保留供其他节点使用。
+该功能随新 Release 发布后，已有服务器需要先安装该发行包才能使用菜单。
