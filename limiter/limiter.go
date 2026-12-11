@@ -7,9 +7,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	panel "github.com/wyx2685/v2node/api/v2board"
-	"github.com/wyx2685/v2node/common/format"
-	"github.com/wyx2685/v2node/common/rate"
+	panel "github.com/fastcat920/FC-Node/api/v2board"
+	"github.com/fastcat920/FC-Node/common/format"
+	"github.com/fastcat920/FC-Node/common/rate"
 )
 
 var limitLock sync.RWMutex

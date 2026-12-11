@@ -1,6 +1,6 @@
-# fc-node
+# FC-Node
 
-fc-node 是 Catboard 节点后端，支持 Shadowsocks、VMess、VLESS、Trojan、TUIC、Hysteria 2、AnyTLS 和 FCN v1、v2、v3。
+FC-Node 是 Catboard 节点后端，支持 Shadowsocks、VMess、VLESS、Trojan、TUIC、Hysteria 2、AnyTLS 和 FCN v1、v2、v3。
 
 ## 部署节点
 
@@ -33,7 +33,7 @@ wget -N https://raw.githubusercontent.com/wyx2685/v2node/master/script/install.s
 
 ## 构建
 ``` bash
-GOEXPERIMENT=jsonv2 go build -v -o build_assets/v2node -trimpath -ldflags "-X 'github.com/wyx2685/v2node/cmd.version=$version' -s -w -buildid="
+GOEXPERIMENT=jsonv2 go build -v -o build_assets/v2node -trimpath -ldflags "-X 'github.com/fastcat920/FC-Node/cmd.version=$version' -s -w -buildid="
 ```
 
 ## Stars 增长记录
@@ -49,3 +49,11 @@ Next 单连接正式名称为 **FCN v1**，恢复状态选路正式名称为 **F
 ## FCN v3
 
 FCN v3 通过 HTTP/3 CONNECT 转发 TCP，并通过 CONNECT-UDP 转发 UDP。标准 V2Node 节点使用面板的账号、路由、限速和流量统计。证书要求、部署方式与已知限制见 [FCN v3 接入说明](deploy/fcn-v3.md)。
+
+## 项目名称与升级兼容
+
+GitHub 仓库为 fastcat920/FC-Node，程序命令为 fc-node，版本输出使用 FC-Node。
+新节点默认使用 /etc/fc-node/native-ID 与 fc-node-native-ID.service。
+安装器检测到旧的 catnode-native-ID 服务或目录时，会继续使用该安装位置。
+旧面板下发的 catnode_dns 字段继续兼容，新字段为 fc_node_dns。
+已存在的 catnode-geo 缓存继续复用。

@@ -25,8 +25,13 @@ fi
 [[ -n $api_key && $api_key != *[$'\001'-$'\037']* && $api_key != *'"'* && $api_key != *'\'* ]] || { echo 'Token 格式无效。' >&2; exit 2; }
 bundle=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 [[ -x $bundle/fc-node ]] || { echo '请在 fc-node 发布包中运行。' >&2; exit 1; }
-config_dir=/etc/catnode/native-$node_id
-service=catnode-native-$node_id
+config_dir=/etc/fc-node/native-$node_id
+service=fc-node-native-$node_id
+# Reuse an existing installation so its state and unit keep their identity.
+if [[ -d /etc/catnode/native-$node_id || -f /etc/systemd/system/catnode-native-$node_id.service ]]; then
+  config_dir=/etc/catnode/native-$node_id
+  service=catnode-native-$node_id
+fi
 install -d -m 700 "$config_dir"
 # Existing native certificates default to this shared directory.
 install -d -m 700 /etc/v2node

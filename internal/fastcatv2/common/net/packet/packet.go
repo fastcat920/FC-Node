@@ -3,7 +3,7 @@ package packet
 import (
 	"net"
 
-	"github.com/wyx2685/v2node/internal/fastcatv2/common/pool"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/common/pool"
 )
 
 type WaitReadFrom interface {

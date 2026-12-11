@@ -9,7 +9,7 @@ import (
 	http "github.com/metacubex/http"
 	quic "github.com/metacubex/quic-go"
 	"github.com/metacubex/quic-go/http3"
-	"github.com/wyx2685/v2node/internal/fastcatv2/component/fastcatentry"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/component/fastcatentry"
 )
 
 // A target dial may legitimately take several seconds. Only check the gateway

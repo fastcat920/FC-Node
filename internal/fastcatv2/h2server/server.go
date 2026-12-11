@@ -1,7 +1,7 @@
 package h2server
 
 import (
-	"github.com/wyx2685/v2node/internal/fastcatv2/entryauth"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/entryauth"
 
 	"context"
 	"crypto/tls"

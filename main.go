@@ -1,6 +1,6 @@
 package main
 
-import "github.com/wyx2685/v2node/cmd"
+import "github.com/fastcat920/FC-Node/cmd"
 
 func main() {
 	cmd.Run()

@@ -8,7 +8,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/wyx2685/v2node/internal/fastcatv2/component/fastcatprobe"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/component/fastcatprobe"
 	"golang.org/x/net/http2"
 )
 

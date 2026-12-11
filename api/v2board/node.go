@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"github.com/wyx2685/v2node/conf"
+	"github.com/fastcat920/FC-Node/conf"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -33,7 +33,8 @@ type NodeInfo struct {
 }
 
 type CommonNode struct {
-	DNS        []conf.DNSUpstream `json:"catnode_dns"`
+	LegacyDNS  []conf.DNSUpstream `json:"catnode_dns"`
+	DNS        []conf.DNSUpstream `json:"fc_node_dns"`
 	Protocol   string             `json:"protocol"`
 	ListenIP   string             `json:"listen_ip"`
 	ServerPort int                `json:"server_port"`
@@ -225,6 +226,9 @@ func (c *Client) GetNodeInfo(ctx context.Context) (node *NodeInfo, err error) {
 	node.PushInterval = intervalToTime(cm.BaseConfig.PushInterval)
 	node.PullInterval = intervalToTime(cm.BaseConfig.PullInterval)
 
+	if cm.DNS == nil {
+		cm.DNS = cm.LegacyDNS
+	}
 	node.Common = cm
 
 	if node.PullInterval <= 0 || node.PushInterval <= 0 {

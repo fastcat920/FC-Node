@@ -10,7 +10,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/go-resty/resty/v2"
-	"github.com/wyx2685/v2node/conf"
+	"github.com/fastcat920/FC-Node/conf"
 )
 
 // Panel is the interface for different panel's api.
@@ -62,7 +62,7 @@ func newHTTPClient(c *conf.NodeConfig) *resty.Client {
 		timeout = conf.DefaultNodeTimeout
 	}
 	client.SetTimeout(time.Duration(timeout) * time.Second)
-	client.SetHeader("User-Agent", fmt.Sprintf("v2node go-resty/%s (https://github.com/go-resty/resty)", resty.Version))
+	client.SetHeader("User-Agent", fmt.Sprintf("FC-Node go-resty/%s (https://github.com/go-resty/resty)", resty.Version))
 	client.SetBaseURL(c.APIHost)
 	// set params
 	client.SetQueryParams(map[string]string{

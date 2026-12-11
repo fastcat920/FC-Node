@@ -1,22 +1,22 @@
-# CatNode 独立 FastCat v2
+# FC-Node 独立 FastCat v2
 
 在项目根目录构建 Linux 版本：
 
 ```sh
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o dist/catnode-linux-amd64 .
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o dist/fc-node-linux-amd64 .
 ```
 
-把二进制安装到 `/usr/local/bin/catnode`，把单元安装到
-`/etc/systemd/system/catnode-fastcat-v2.service`。在
-`/etc/catnode/fastcat-v2/` 存放与连接域名匹配的
+把二进制安装到 `/usr/local/bin/fc-node`，把单元安装到
+`/etc/systemd/system/fc-node-fastcat-v2.service`。在
+`/etc/fc-node/fastcat-v2/` 存放与连接域名匹配的
 `fullchain.pem`、`privkey.pem`，以及每行一个设备凭证的
 `h2.tokens`、`h3.tokens`。私钥和令牌文件仅允许 root 读写。
 两条入口使用同号端口，示例为 18447。按需开放 TCP 和 UDP。
 
 ```sh
 sudo systemctl daemon-reload
-sudo systemctl enable --now catnode-fastcat-v2
-sudo systemctl status catnode-fastcat-v2
+sudo systemctl enable --now fc-node-fastcat-v2
+sudo systemctl status fc-node-fastcat-v2
 ```
 
 在安卓快猫的「FastCat v2 直连」配置相同的域名、H2 和 H3 端口及各自的凭证。
@@ -31,16 +31,16 @@ Xray 和 FastCat v2 在同一进程中使用不同端口。
 {
   "FastCatV2": {
     "Listen": "0.0.0.0:18447",
-    "Certificate": "/etc/catnode/fastcat-v2/fullchain.pem",
-    "PrivateKey": "/etc/catnode/fastcat-v2/privkey.pem",
-    "H2Tokens": "/etc/catnode/fastcat-v2/h2.tokens",
-    "H3Tokens": "/etc/catnode/fastcat-v2/h3.tokens",
+    "Certificate": "/etc/fc-node/fastcat-v2/fullchain.pem",
+    "PrivateKey": "/etc/fc-node/fastcat-v2/privkey.pem",
+    "H2Tokens": "/etc/fc-node/fastcat-v2/h2.tokens",
+    "H3Tokens": "/etc/fc-node/fastcat-v2/h3.tokens",
     "TLSKeyExchange": "default"
   }
 }
 ```
 
-使用原有 `catnode server -c /etc/v2node/config.json` 启动。修改 FastCat v2
+使用原有 `fc-node server -c /etc/v2node/config.json` 启动。修改 FastCat v2
 的入口地址或证书需重启进程。直接读取本地凭证文件时，可以发送 SIGHUP
 重新读取令牌。当前 FastCat v2 使用文件授权，Xray 节点继续通过原面板接口管理。
 
@@ -50,8 +50,8 @@ Xray 和 FastCat v2 在同一进程中使用不同端口。
 将 Linux x86_64 安装包上传到节点服务器，解压后运行：
 
 ```sh
-tar -xzf catnode-linux-amd64.tar.gz
-cd catnode-linux-amd64
+tar -xzf fc-node-linux-amd64.tar.gz
+cd fc-node-linux-amd64
 sudo bash install.sh
 ```
 
@@ -61,18 +61,18 @@ sudo bash install.sh
 `--cert` 和 `--key` 指定已有证书。证书续期后可沿用原参数重新安装，
 更新 systemd 读取的证书副本。
 
-安装程序会预检面板授权接口，写入配置并启动 `catnode-fastcat-v2`。
+安装程序会预检面板授权接口，写入配置并启动 `fc-node-fastcat-v2`。
 服务启动时拉取授权，之后每五秒同步一次。授权快照过期时拒绝新的会话，
 恢复连接后自动同步。已通过设备证明的快猫刷新订阅时会自动获得凭证。
 入口需允许同端口的 TCP 和 UDP。
 
 ## 共用 HTTPS 入口测试
 
-`fastcat-v2 -web-root /var/www/catnode-https-test` 可以同时提供静态站点和
+`fastcat-v2 -web-root /var/www/fc-node-https-test` 可以同时提供静态站点和
 FastCat v2。站点根目录需要公开可读的 `index.html`。TCP 入口提供
 HTTP/1.1 和 HTTP/2，UDP 入口提供 HTTP/3。CONNECT 继续使用原有授权与目标策略。
 
-独立公网试验可使用 `catnode-https-test.service`，其测试二进制、证书、凭证
+独立公网试验可使用 `fc-node-https-test.service`，其测试二进制、证书、凭证
 和网站目录独立配置。仅在 443/TCP 与 443/UDP 均可用的测试地址上启动；
 如同机已有 HTTPS 服务，可使用专用测试 IP，修改单元的监听地址。
 `deploy/website/index.html` 是可公开访问的测试页。公网浏览器可直接访问，
@@ -95,8 +95,8 @@ HTTP/1.1 和 HTTP/2，UDP 入口提供 HTTP/3。CONNECT 继续使用原有授权
 
 ## 面板管理的 443 入口
 
-CatNode v0.4.0 的安装器支持 `--shared-https --port 443`。先在面板创建独立
+FC-Node v0.4.0 的安装器支持 `--shared-https --port 443`。先在面板创建独立
 FastCat v2 节点，将公网连接端口和服务端口设为 443，部署命令使用该节点 ID。
-安装器启动 `catnode-fastcat-v2-443.service` 并配置独立的证书、计量状态
-和网站目录。可更新 `/var/www/catnode-fastcat-v2-443/` 下的公开网页。
+安装器启动 `fc-node-fastcat-v2-443.service` 并配置独立的证书、计量状态
+和网站目录。可更新 `/var/www/fc-node-fastcat-v2-443/` 下的公开网页。
 节点账号授权、流量倍率和订阅格式沿用面板管理模式。

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wyx2685/v2node/internal/fastcatv2/h2server"
-	"github.com/wyx2685/v2node/internal/fastcatv2/transport/fastcath2"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/h2server"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/transport/fastcath2"
 )
 
 func TestSessionTimeoutClosesIdleOriginAndReleasesQuota(t *testing.T) {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-base=https://github.com/fastcat920/CatNode/releases/latest/download
+base=https://github.com/fastcat920/FC-Node/releases/latest/download
 [[ $(uname -s) == Linux && $EUID -eq 0 ]] || { echo '请在 Linux 上以 root 运行。' >&2; exit 1; }
 case "$(uname -m)" in
   x86_64) arch=amd64 ;;

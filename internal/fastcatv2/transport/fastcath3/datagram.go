@@ -12,7 +12,7 @@ import (
 	quic "github.com/metacubex/quic-go"
 	"github.com/metacubex/quic-go/http3"
 	"github.com/metacubex/quic-go/quicvarint"
-	"github.com/wyx2685/v2node/internal/fastcatv2/common/net/deadline"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/common/net/deadline"
 )
 
 // Prefix is the fixed URI template /.well-known/masque/udp/{target_host}/{target_port}/.

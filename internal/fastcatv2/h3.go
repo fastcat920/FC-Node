@@ -15,8 +15,8 @@ import (
 	quic "github.com/metacubex/quic-go"
 	"github.com/metacubex/quic-go/http3"
 	tls "github.com/metacubex/tls"
-	"github.com/wyx2685/v2node/internal/fastcatv2/component/fastcattls/quicprofile"
-	"github.com/wyx2685/v2node/internal/fastcatv2/h2server"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/component/fastcattls/quicprofile"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/h2server"
 )
 
 func runH3Server(ctx context.Context, args []string, ready func(), authorize func([]string) (func(int), func(int), bool), site *os.Root) error {

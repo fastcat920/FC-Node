@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/wyx2685/v2node/internal/fastcatv2/component/fastcattls"
-	"github.com/wyx2685/v2node/internal/fastcatv2/h2server"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/component/fastcattls"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/h2server"
 )
 
 func runServer(ctx context.Context, args []string, ready func(), authorize func([]string) (func(int), func(int), bool), site *os.Root) error {

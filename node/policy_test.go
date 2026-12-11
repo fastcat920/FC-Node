@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	panel "github.com/wyx2685/v2node/api/v2board"
-	"github.com/wyx2685/v2node/conf"
-	"github.com/wyx2685/v2node/core"
+	panel "github.com/fastcat920/FC-Node/api/v2board"
+	"github.com/fastcat920/FC-Node/conf"
+	"github.com/fastcat920/FC-Node/core"
 	"github.com/xtls/xray-core/common/geodata"
 	"google.golang.org/protobuf/proto"
 )

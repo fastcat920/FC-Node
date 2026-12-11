@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	panel "github.com/wyx2685/v2node/api/v2board"
-	"github.com/wyx2685/v2node/conf"
+	panel "github.com/fastcat920/FC-Node/api/v2board"
+	"github.com/fastcat920/FC-Node/conf"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/platform"
 	"google.golang.org/protobuf/proto"
@@ -47,8 +47,15 @@ func prepareGeo(n *conf.NodeConfig, cacheOnly bool) (*geoSnapshot, error) {
 	if cfg.GeoSite.URL == "" && cfg.GeoIP.URL == "" {
 		return nil, nil
 	}
-	group := filepath.Join("catnode-geo", nodeIdentity(n))
+	group := filepath.Join("fc-node-geo", nodeIdentity(n))
 	dir := platform.GetAssetLocation(group)
+	legacy := platform.GetAssetLocation(filepath.Join("catnode-geo", nodeIdentity(n)))
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		if _, err := os.Stat(legacy); err == nil {
+			group = filepath.Join("catnode-geo", nodeIdentity(n))
+			dir = legacy
+		}
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}

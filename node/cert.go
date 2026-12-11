@@ -16,8 +16,8 @@ import (
 	"time"
 
 	log "github.com/sirupsen/logrus"
-	panel "github.com/wyx2685/v2node/api/v2board"
-	"github.com/wyx2685/v2node/common/file"
+	panel "github.com/fastcat920/FC-Node/api/v2board"
+	"github.com/fastcat920/FC-Node/common/file"
 )
 
 func (c *Controller) renewCertTask(_ context.Context) error {
@@ -149,7 +149,7 @@ func generateSelfSslCertificate(domain, certPath, keyPath string) error {
 }
 
 func atomicFile(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".catnode-")
+	f, err := os.CreateTemp(filepath.Dir(path), ".fc-node-")
 	if err != nil {
 		return err
 	}

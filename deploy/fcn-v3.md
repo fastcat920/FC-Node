@@ -2,7 +2,7 @@
 
 在 Catboard 的 V2Node 节点选择 `fcn-v3`，设置节点域名、监听端口、权限组和倍率。选择 HTTP 自动申请、DNS 自动申请或已有文件证书。HTTP 验证要求公网 TCP 80 可达且节点可以监听，DNS 验证要求节点配置 DNS 服务商及凭据。已有证书的 SAN 须覆盖订阅中的 SNI，证书链须受客户端系统信任。新握手读取轮换后的证书与私钥，已建立的连接继续使用原握手状态。
 
-使用 CatNode 的原生 V2Node 安装入口。公网入口使用 **UDP 监听端口**，客户端的 TCP 业务也封装在 QUIC 中。订阅中的节点类型为 `fcn`，版本为 `3`，使用支持 FCN v3 的新版 FastCat App。
+使用 FC-Node 的原生 V2Node 安装入口。公网入口使用 **UDP 监听端口**，客户端的 TCP 业务也封装在 QUIC 中。订阅中的节点类型为 `fcn`，版本为 `3`，使用支持 FCN v3 的新版 FastCat App。
 
 ## 账号、路由与计量
 
@@ -14,7 +14,7 @@
 
 ## 源码同步和验证
 
-App 仓库的 `core/fcnv3` 是共享协议实现。CatNode 的 `protocol/fcnv3` 随项目构建，改变线协议或认证时应同步两端。
+App 仓库的 `core/fcnv3` 是共享协议实现。FC-Node 的 `protocol/fcnv3` 随项目构建，改变线协议或认证时应同步两端。
 
 ```sh
 python3 tools/sync-fcn.py /path/to/FastCatAPP --v3 --check
@@ -22,4 +22,4 @@ go vet ./...
 go test ./core -run '^TestFCN'
 ```
 
-共享实现更新后移除 `--check` 参数可从 App 同步到 CatNode。验证覆盖证书轮换、Xray TCP 与 UDP 路由、账号计量、已建立连接撤销和 FCN v1/v2 回归。
+共享实现更新后移除 `--check` 参数可从 App 同步到 FC-Node。验证覆盖证书轮换、Xray TCP 与 UDP 路由、账号计量、已建立连接撤销和 FCN v1/v2 回归。

@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wyx2685/v2node/conf"
-	"github.com/wyx2685/v2node/limiter"
-	"github.com/wyx2685/v2node/node"
+	"github.com/fastcat920/FC-Node/conf"
+	"github.com/fastcat920/FC-Node/limiter"
+	"github.com/fastcat920/FC-Node/node"
 )
 
 func TestBadPanelRouteKeepsBothListeners(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 	quic "github.com/metacubex/quic-go"
 	"github.com/metacubex/quic-go/http3"
 	tls "github.com/metacubex/tls"
-	h3client "github.com/wyx2685/v2node/internal/fastcatv2/transport/fastcath3"
+	h3client "github.com/fastcat920/FC-Node/internal/fastcatv2/transport/fastcath3"
 )
 
 type H3Handler struct{ *server }

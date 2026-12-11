@@ -4,7 +4,7 @@ import (
 	"os"
 	"runtime"
 
-	"github.com/wyx2685/v2node/internal/fastcatv2/common/net/packet"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/common/net/packet"
 
 	"github.com/metacubex/sing/common/buf"
 	"github.com/metacubex/sing/common/bufio"

@@ -32,7 +32,7 @@ func TestSharedWebsiteHTTPAndTunnel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(filepath.Join(content, "index.html"), []byte("<h1>CatNode test site</h1>"))
+	write(filepath.Join(content, "index.html"), []byte("<h1>FC-Node test site</h1>"))
 	write(filepath.Join(content, "style.css"), []byte("body { color: #444; }"))
 	certFixture := httptest.NewTLSServer(http.NotFoundHandler())
 	fixture := certFixture.TLS.Certificates[0]
@@ -94,11 +94,11 @@ func TestSharedWebsiteHTTPAndTunnel(t *testing.T) {
 	}
 	h1 := &http.Transport{TLSClientConfig: &stdtls.Config{RootCAs: roots}}
 	defer h1.CloseIdleConnections()
-	check(&http.Client{Transport: h1, Timeout: 3 * time.Second}, "/", 1, 200, "CatNode test site")
+	check(&http.Client{Transport: h1, Timeout: 3 * time.Second}, "/", 1, 200, "FC-Node test site")
 	h2 := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: &stdtls.Config{RootCAs: roots}}
 	defer h2.CloseIdleConnections()
 	h2Client := &http.Client{Transport: h2, Timeout: 3 * time.Second}
-	if check(h2Client, "/", 2, 200, "CatNode test site").Header.Get("Alt-Svc") == "" {
+	if check(h2Client, "/", 2, 200, "FC-Node test site").Header.Get("Alt-Svc") == "" {
 		t.Fatal("missing website HTTP/3 advertisement")
 	}
 	check(h2Client, "/style.css", 2, 200, "color")
@@ -129,7 +129,7 @@ func TestSharedWebsiteHTTPAndTunnel(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
-	if err != nil || resp.ProtoMajor != 3 || resp.StatusCode != 200 || !strings.Contains(string(body), "CatNode test site") {
+	if err != nil || resp.ProtoMajor != 3 || resp.StatusCode != 200 || !strings.Contains(string(body), "FC-Node test site") {
 		t.Fatalf("HTTP/3: %s %d %q (%v)", resp.Proto, resp.StatusCode, body, err)
 	}
 	h3Client := &qhttp.Client{Transport: h3, Timeout: 3 * time.Second}

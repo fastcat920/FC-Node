@@ -6,8 +6,8 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/wyx2685/v2node/internal/fastcatv2/common/atomic"
-	"github.com/wyx2685/v2node/internal/fastcatv2/common/net/packet"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/common/atomic"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/common/net/packet"
 )
 
 type readResult struct {

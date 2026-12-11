@@ -30,19 +30,19 @@ FCN v1 是已测试的 Next 单连接配置；FCN v2 是恢复状态选路配置
 
 ## 部署
 
-节点编辑页生成 CatNode `--native` 命令。发布包内也可直接运行：
+节点编辑页生成 FC-Node `--native` 命令。发布包内也可直接运行：
 
 ```sh
 bash install.sh --native --api-host https://panel.example --node-id 123
 ```
 
-未传 token 时隐藏输入，或使用 `--api-key-file`。服务为 `catnode-native-123.service`，配置在 `/etc/catnode/native-123/config.json`，权限 600；协议、用户和证书设置从面板同步，支持原有文件/远程/ACME 证书配置。文件证书在新握手时重新读取，续期后无需中断现有连接。
+未传 token 时隐藏输入，或使用 `--api-key-file`。服务为 `fc-node-native-123.service`，配置在 `/etc/fc-node/native-123/config.json`，权限 600；协议、用户和证书设置从面板同步，支持原有文件/远程/ACME 证书配置。文件证书在新握手时重新读取，续期后无需中断现有连接。
 
-FCN 对应 **CatNode v0.5.0**。面板生成的下载命令固定使用此版本；不能用旧 v0.4.0 包部署 FCN。发布包含 Linux amd64/arm64 的 tar 包、SHA256 校验文件和 bootstrap；本地均完成交叉编译。
+FCN 对应 **FC-Node v0.5.0**。面板生成的下载命令固定使用此版本；不能用旧 v0.4.0 包部署 FCN。发布包含 Linux amd64/arm64 的 tar 包、SHA256 校验文件和 bootstrap；本地均完成交叉编译。
 
 ## 计量
 
-FCN 已认证连接进入 CatNode 原有 Xray dispatcher，复用路由、限速、在线 IP 和按 UID 的上下行计数。计费统计业务载荷，不把 QUIC、TLS、重传等网络开销计入账号用量；面板继续应用节点倍率。
+FCN 已认证连接进入 FC-Node 原有 Xray dispatcher，复用路由、限速、在线 IP 和按 UID 的上下行计数。计费统计业务载荷，不把 QUIC、TLS、重传等网络开销计入账号用量；面板继续应用节点倍率。
 
 计数抽取使用原子交换。每批上报前写入节点状态目录，正常停机时保存尾批。默认目录为配置文件同目录的 `traffic/<面板与节点身份哈希>/`，可用节点字段 `TrafficDir` 修改。进程重启后会发送 `*.pending.json`。上报使用稳定的 X-Traffic-Batch-ID，面板需要自行支持事务去重。连接建立前拨号失败会重试；请求可能已送达但未收到成功确认时保留 `*.unconfirmed.json`。核对面板后，确定未入账才将后缀改回 `.pending.json`。强制终止仍可能损失本周期尚未落盘的计数。
 
@@ -67,7 +67,7 @@ python3 tools/sync-fcn.py /path/to/FastCatAPP --check
 
 新增显式 `tls-trust: spki` 与 `server-public-key-pins`。使用 SHA256(DER SubjectPublicKeyInfo)，仍验证叶证书名称、有效期和服务器认证用途。错误 pin、缺失 pin 或格式错误会失败；不会回退到 CA 或跳过校验。
 
-面板管理模式生成含 SAN 的 ECDSA P-256 证书，使用现有 `remote` 证书配置发给节点；CatNode v0.5.0 的服务端已支持，不要求仅为此功能重新部署。到期前用同一密钥续签不改变 SPKI。换密钥需明确操作并刷新订阅，当前面板不提供双阶段零中断换钥。
+面板管理模式生成含 SAN 的 ECDSA P-256 证书，使用现有 `remote` 证书配置发给节点；FC-Node v0.5.0 的服务端已支持，不要求仅为此功能重新部署。到期前用同一密钥续签不改变 SPKI。换密钥需明确操作并刷新订阅，当前面板不提供双阶段零中断换钥。
 
 节点可使用 `www.bing.com` 作为自签证书名称，但身份来自固定公钥，不代表 Bing 官方身份；没有因此验证隐蔽性提升。已有 CA 节点不会自动转换。节点下发仅按账号权限组，不按 FCN 能力标记筛选。
 
@@ -89,9 +89,9 @@ python3 tools/sync-fcn.py /path/to/FastCatAPP --check
 }
 ```
 
-两个数据源均可单独启用，可选的 `SHA256` 接受 64 位十六进制摘要。刷新间隔默认 24 小时，单个数据源上限 64 MiB。节点在 Xray 资源目录的 `catnode-geo/` 下按面板和节点身份缓存文件。启用前确保服务账号可写该目录；可用 `XRAY_LOCATION_ASSET` 指定 Xray 资源根目录。域名路由和 DNS 的 `Domains` 可引用 `geosite:分类`，IP 路由可引用 `geoip:分类`。更新会检查摘要、数据格式及策略引用。候选核心通过校验并启用后才记录已接受版本，重启可复用缓存。规则内容变化会触发该节点重载，可能中断其现有连接。
+两个数据源均可单独启用，可选的 `SHA256` 接受 64 位十六进制摘要。刷新间隔默认 24 小时，单个数据源上限 64 MiB。节点在 Xray 资源目录的 `fc-node-geo/` 下按面板和节点身份缓存文件。启用前确保服务账号可写该目录；可用 `XRAY_LOCATION_ASSET` 指定 Xray 资源根目录。域名路由和 DNS 的 `Domains` 可引用 `geosite:分类`，IP 路由可引用 `geoip:分类`。更新会检查摘要、数据格式及策略引用。候选核心通过校验并启用后才记录已接受版本，重启可复用缓存。规则内容变化会触发该节点重载，可能中断其现有连接。
 
-DNS 上游支持 IP（UDP，可指定 Port）、`tcp://` 和 `https://`；URL 的端口直接写在 URL 中。Via 填写本节点的出站标签，默认值为 `Default`。为指定域名匹配上游时，可另设无 Domains 的上游处理其余查询。面板配置响应可以用 `catnode_dns` 下发同样的数组（字段名使用小写）；本地 Nodes 显式配置的 DNS 优先。未知出站与递归引用 `dns_out` 会导致候选策略被拒绝。
+DNS 上游支持 IP（UDP，可指定 Port）、`tcp://` 和 `https://`；URL 的端口直接写在 URL 中。Via 填写本节点的出站标签，默认值为 `Default`。为指定域名匹配上游时，可另设无 Domains 的上游处理其余查询。面板配置响应可以用 `fc_node_dns` 下发同样的数组（字段名使用小写）；本地 Nodes 显式配置的 DNS 优先。未知出站与递归引用 `dns_out` 会导致候选策略被拒绝。
 
 ## 证书与重载
 

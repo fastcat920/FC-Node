@@ -1,4 +1,4 @@
-module github.com/wyx2685/v2node
+module github.com/fastcat920/FC-Node
 
 go 1.27.3
 

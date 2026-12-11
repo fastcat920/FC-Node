@@ -19,9 +19,9 @@ import (
 	quic "github.com/metacubex/quic-go"
 	"github.com/metacubex/quic-go/http3"
 	tls "github.com/metacubex/tls"
-	"github.com/wyx2685/v2node/internal/fastcatv2/component/fastcatentry"
-	"github.com/wyx2685/v2node/internal/fastcatv2/component/fastcatprobe"
-	"github.com/wyx2685/v2node/internal/fastcatv2/component/fastcattls/quicprofile"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/component/fastcatentry"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/component/fastcatprobe"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/component/fastcattls/quicprofile"
 )
 
 type Config struct {

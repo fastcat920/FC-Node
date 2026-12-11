@@ -22,8 +22,8 @@ import (
 
 	"github.com/go-acme/lego/v4/certcrypto"
 	"github.com/go-acme/lego/v4/lego"
-	panel "github.com/wyx2685/v2node/api/v2board"
-	"github.com/wyx2685/v2node/common/file"
+	panel "github.com/fastcat920/FC-Node/api/v2board"
+	"github.com/fastcat920/FC-Node/common/file"
 )
 
 type Lego struct {
@@ -163,7 +163,7 @@ func writeCertificateFile(filename string, data []byte, mode os.FileMode) error 
 	if err := checkPath(filename); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(path.Dir(filename), ".catnode-certificate-*")
+	f, err := os.CreateTemp(path.Dir(filename), ".fc-node-certificate-*")
 	if err != nil {
 		return err
 	}

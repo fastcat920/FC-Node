@@ -17,9 +17,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wyx2685/v2node/internal/fastcatv2/component/fastcatentry"
-	"github.com/wyx2685/v2node/internal/fastcatv2/component/fastcatprobe"
-	"github.com/wyx2685/v2node/internal/fastcatv2/component/fastcattls"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/component/fastcatentry"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/component/fastcatprobe"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/component/fastcattls"
 )
 
 type Config struct {

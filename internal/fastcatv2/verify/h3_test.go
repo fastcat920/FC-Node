@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wyx2685/v2node/internal/fastcatv2/h2server"
-	"github.com/wyx2685/v2node/internal/fastcatv2/component/fastcatprobe"
-	h3client "github.com/wyx2685/v2node/internal/fastcatv2/transport/fastcath3"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/h2server"
+	"github.com/fastcat920/FC-Node/internal/fastcatv2/component/fastcatprobe"
+	h3client "github.com/fastcat920/FC-Node/internal/fastcatv2/transport/fastcath3"
 	quic "github.com/metacubex/quic-go"
 	"github.com/metacubex/quic-go/http3"
 	tls "github.com/metacubex/tls"

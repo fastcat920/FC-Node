@@ -7,11 +7,11 @@ import (
 	"time"
 
 	log "github.com/sirupsen/logrus"
-	panel "github.com/wyx2685/v2node/api/v2board"
-	"github.com/wyx2685/v2node/common/task"
-	"github.com/wyx2685/v2node/conf"
-	"github.com/wyx2685/v2node/core"
-	"github.com/wyx2685/v2node/limiter"
+	panel "github.com/fastcat920/FC-Node/api/v2board"
+	"github.com/fastcat920/FC-Node/common/task"
+	"github.com/fastcat920/FC-Node/conf"
+	"github.com/fastcat920/FC-Node/core"
+	"github.com/fastcat920/FC-Node/limiter"
 )
 
 type Controller struct {

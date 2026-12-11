@@ -61,7 +61,7 @@ for command in systemctl curl openssl; do
   command -v "$command" >/dev/null || die "缺少命令：$command"
 done
 bundle=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-[[ -x $bundle/catnode ]] || die '请在解压后的 CatNode 发布包中运行安装脚本。'
+[[ -x $bundle/fc-node ]] || die '请在解压后的 FC-Node 发布包中运行安装脚本。'
 case "$(uname -m)" in
   x86_64) ;;
   *) die '此安装包适用于 Linux x86_64。' ;;
@@ -109,20 +109,20 @@ if ! status=$(printf 'header = "Authorization: Bearer %s"\n' "$api_key" |
 fi
 
 umask 077
-config=/etc/catnode/fastcat-v2
-unit=catnode-fastcat-v2.service
+config=/etc/fc-node/fastcat-v2
+unit=fc-node-fastcat-v2.service
 web_root=''
 if $shared_https; then
-  config=/etc/catnode/fastcat-v2-443
-  unit=catnode-fastcat-v2-443.service
-  web_root=/var/www/catnode-fastcat-v2-443
+  config=/etc/fc-node/fastcat-v2-443
+  unit=fc-node-fastcat-v2-443.service
+  web_root=/var/www/fc-node-fastcat-v2-443
   [[ -r $bundle/site/index.html || -r $web_root/index.html ]] ||
     die '缺少共用 HTTPS 的网站首页。'
 fi
 unit_path=/etc/systemd/system/$unit
 dropin=$unit_path.d/managed.conf
-binary=/usr/local/bin/catnode
-if $shared_https; then binary=/usr/local/bin/catnode-443; fi
+binary=/usr/local/bin/fc-node
+if $shared_https; then binary=/usr/local/bin/fc-node-443; fi
 install -d -m 0700 "$config"
 install -d -m 0755 "$(dirname "$dropin")" "$(dirname "$binary")"
 backup=$(mktemp -d)
@@ -153,14 +153,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-install -m 0755 "$bundle/catnode" "$binary.new"
+install -m 0755 "$bundle/fc-node" "$binary.new"
 mv -- "$binary.new" "$binary"
-install -m 0644 "$bundle/catnode-fastcat-v2.service" "$unit_path"
-install -m 0644 "$bundle/catnode-fastcat-v2-managed.conf" "$dropin"
+install -m 0644 "$bundle/fc-node-fastcat-v2.service" "$unit_path"
+install -m 0644 "$bundle/fc-node-fastcat-v2-managed.conf" "$dropin"
 if $shared_https; then
-  sed -i 's|/etc/catnode/fastcat-v2/|/etc/catnode/fastcat-v2-443/|g; s|/usr/local/bin/catnode |/usr/local/bin/catnode-443 |g' "$dropin"
+  sed -i 's|/etc/fc-node/fastcat-v2/|/etc/fc-node/fastcat-v2-443/|g; s|/usr/local/bin/fc-node |/usr/local/bin/fc-node-443 |g' "$dropin"
   sed -i '/^DynamicUser=yes/a AmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE' "$unit_path"
-  sed -i 's/^StateDirectory=catnode-fastcat-v2$/StateDirectory=catnode-fastcat-v2-443/' "$unit_path"
+  sed -i 's/^StateDirectory=fc-node-fastcat-v2$/StateDirectory=fc-node-fastcat-v2-443/' "$unit_path"
   install -d -m 0755 "$web_root"
   if [[ ! -e $web_root/index.html ]]; then
     install -m 0644 "$bundle/site/index.html" "$web_root/index.html"
@@ -175,7 +175,7 @@ printf 'FASTCAT_PANEL_URL=%s\nFASTCAT_NODE_ID=%s\nFASTCAT_PORT=%s\nFASTCAT_WEB_R
 systemctl daemon-reload
 systemctl restart "$unit"
 sleep 2
-systemctl is-active --quiet "$unit" || die 'CatNode 启动失败，正在恢复原配置。'
+systemctl is-active --quiet "$unit" || die 'FC-Node 启动失败，正在恢复原配置。'
 systemctl enable "$unit"
 committed=true
-printf 'CatNode 已启动，节点 %s，端口 %s（TCP 和 UDP）。现在可以在快猫刷新订阅。\n' "$node_id" "$port"
+printf 'FC-Node 已启动，节点 %s，端口 %s（TCP 和 UDP）。现在可以在快猫刷新订阅。\n' "$node_id" "$port"

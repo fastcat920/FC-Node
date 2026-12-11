@@ -16,9 +16,9 @@ import (
 
 	"github.com/fastcat920/fcn"
 	tls "github.com/metacubex/tls"
-	panel "github.com/wyx2685/v2node/api/v2board"
-	"github.com/wyx2685/v2node/conf"
-	"github.com/wyx2685/v2node/limiter"
+	panel "github.com/fastcat920/FC-Node/api/v2board"
+	"github.com/fastcat920/FC-Node/conf"
+	"github.com/fastcat920/FC-Node/limiter"
 )
 
 func TestFCNCertificateRotationWithoutSNI(t *testing.T) {
