@@ -25,10 +25,10 @@ cleanup() {
   rm -f /usr/local/share/ca-certificates/fc-node-manager-test.crt
   update-ca-certificates >/dev/null 2>&1
 }
-trap cleanup EXIT
 for path in "/etc/catnode/native-$legacy_id" "/etc/fc-node/native-$fresh_id"; do
   [[ ! -e $path ]] || { echo "Test path already exists: $path"; exit 1; }
 done
+trap cleanup EXIT
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost'   -addext 'subjectAltName=IP:127.0.0.1,DNS:localhost'   -keyout "$work/panel.key" -out "$work/panel.crt" >/dev/null 2>&1
 install -m 644 "$work/panel.crt" /usr/local/share/ca-certificates/fc-node-manager-test.crt
 update-ca-certificates >/dev/null

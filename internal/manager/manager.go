@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -358,12 +359,15 @@ func (m *Manager) menu(ctx context.Context, version string) error {
 		for i, item := range items {
 			fmt.Fprintf(m.Out, "%d. %s %s\n", i+1, item.Name, panelLabel(item.Config))
 		}
-		answer, err := m.line("输入实例完整名称（回车返回）: ")
+		answer, err := m.line("输入实例序号或完整名称（回车返回）: ")
 		if err != nil {
 			return err
 		}
 		if answer == "" {
 			continue
+		}
+		if index, e := strconv.Atoi(answer); e == nil && index > 0 && index <= len(items) {
+			answer = items[index-1].Name
 		}
 		selected, err := m.selectInstances(answer, false)
 		if err != nil {

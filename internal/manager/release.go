@@ -249,7 +249,12 @@ func (m *Manager) replace(ctx context.Context, item Instance, binary string, bac
 	if err := copyFile(item.Binary, recovery); err != nil {
 		return err
 	}
-	defer os.Remove(recovery)
+	recovered := false
+	defer func() {
+		if recovered {
+			os.Remove(recovery)
+		}
+	}()
 	if err := service(ctx, "stop", item); err != nil {
 		return err
 	}
@@ -261,6 +266,7 @@ func (m *Manager) replace(ctx context.Context, item Instance, binary string, bac
 		}
 	}
 	if installErr == nil {
+		recovered = true
 		return nil
 	}
 	// Recovery is independent of the request cancellation deadline.
@@ -270,6 +276,11 @@ func (m *Manager) replace(ctx context.Context, item Instance, binary string, bac
 	restoreErr := copyFile(recovery, item.Binary)
 	if restoreErr == nil && wasActive {
 		restoreErr = service(recoverCtx, "start", item)
+	}
+	if restoreErr == nil {
+		recovered = true
+	} else {
+		restoreErr = fmt.Errorf("恢复失败，保留恢复程序 %s: %w", recovery, restoreErr)
 	}
 	return errors.Join(installErr, stopErr, restoreErr)
 }
