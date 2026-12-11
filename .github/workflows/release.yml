@@ -219,6 +219,9 @@ jobs:
             cp deploy/bootstrap.sh dist/fc-node-install.sh
           fi
           (cd dist && tar -czf "$name.tar.gz" "$name" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+      - name: Exercise manager on Linux systemd
+        if: matrix.arch == 'amd64'
+        run: sudo env GITHUB_ACTIONS=true FC_NODE_TEST_VM=1 bash deploy/test-manager.sh dist/fc-node-linux-amd64
       - uses: actions/upload-artifact@v6
         with:
           name: fc-node-linux-${{ matrix.arch }}
