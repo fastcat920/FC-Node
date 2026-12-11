@@ -2,6 +2,11 @@ name: Build and Release
 
 on:
   workflow_dispatch:
+    inputs:
+      manager_only:
+        description: 'Build Linux bundles and run manager integration tests only'
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -28,7 +33,7 @@ on:
 jobs:
 
   build:
-    if: github.event_name != 'push' || github.ref_type != 'tag'
+    if: (github.event_name != 'push' || github.ref_type != 'tag') && inputs.manager_only != true
     strategy:
       matrix:
         # Include amd64 on all platforms.
