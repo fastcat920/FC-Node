@@ -357,7 +357,13 @@ func (m *Manager) menu(ctx context.Context, version string) error {
 			return err
 		}
 		for i, item := range items {
-			fmt.Fprintf(m.Out, "%d. %s %s\n", i+1, item.Name, panelLabel(item.Config))
+			currentVersion := "版本未知"
+			firstLine := strings.SplitN(item.version(ctx), "\n", 2)[0]
+			fields := strings.Fields(firstLine)
+			if len(fields) >= 2 {
+				currentVersion = fields[1]
+			}
+			fmt.Fprintf(m.Out, "%d. %s %s  [%s]\n", i+1, item.Name, panelLabel(item.Config), currentVersion)
 		}
 		answer, err := m.line("输入实例序号或完整名称（回车返回）: ")
 		if err != nil {
