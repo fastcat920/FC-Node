@@ -150,6 +150,11 @@ if [[ -n $release_version ]]; then
   fc-node update --instance "$legacy" --version "$release_version"
   cmp "$dir/config.json" "$work/expected-config"
   "$dir/fc-node" version | grep "$release_version"
+  curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+    "https://github.com/fastcat920/FC-Node/releases/download/$release_version/fc-node-install.sh" -o "$work/published-install.sh"
+  bash "$work/published-install.sh" --api-host "$host" --node-id "$legacy_id" --api-key isolated-ci-only
+  "$dir/fc-node" version | grep "$release_version"
+  systemctl is-active --quiet "$legacy"
 fi
 
 # Drive the menu through a real pseudo-terminal.
