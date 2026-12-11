@@ -151,6 +151,8 @@ func TestHTTP3ConnectUDP(t *testing.T) {
 	})
 
 	t.Run("idle expiry and credential revocation", func(t *testing.T) {
+		// Closing an association releases its server lease asynchronously.
+		waitForUDPLeases(t, server, 0)
 		idle := dialTestUDP(t, ctx, client, target)
 		checkUDPClosed(t, idle)
 		revoked := dialTestUDP(t, ctx, client, target)
