@@ -13,12 +13,6 @@ on:
       - master
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
-    paths:
-      - "**/*.go"
-      - "go.mod"
-      - "go.sum"
-      - "deploy/**"
-      - ".github/workflows/release.yml"
   pull_request:
     types: [opened, synchronize, reopened]
     paths:
@@ -30,7 +24,39 @@ on:
   release:
     types: [published]
 
+# Serialize main pushes from version allocation through publication.
+concurrency:
+  group: fc-node-build-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        name: Select one version for both Linux bundles
+        run: |
+          set -euo pipefail
+          tag=''
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && -f .github/build/release-version.sh ]]; then
+            tag=$(bash .github/build/release-version.sh)
+          elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          fi
+          if [[ -n $tag ]]; then
+            [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
 
   build:
     if: (github.event_name != 'push' || github.ref_type != 'tag') && inputs.manager_only != true
@@ -188,6 +214,7 @@ jobs:
           file_glob: true
 
   fc-node-bundle:
+    needs: version
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -199,25 +226,26 @@ jobs:
           go-version: '1.27.3'
       - name: Test FCN integration
         run: |
-          go test ./core ./node ./api/v2board ./cmd ./internal/manager
+          go test ./...
           (cd protocol/fcn && go test ./...)
           (cd protocol/fcnv3 && go test ./...)
       - name: Package fc-node
         env:
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
           GOOS: linux
           GOARCH: ${{ matrix.arch }}
           CGO_ENABLED: 0
         run: |
           name=fc-node-linux-${GOARCH}
           mkdir -p "dist/$name"
-          version="${GITHUB_REF_NAME:-development}"
+          version="${RELEASE_TAG:-development}"
           go build -trimpath -ldflags "-s -w -X github.com/fastcat920/FC-Node/cmd.version=$version" -o "dist/$name/fc-node" .
           cp deploy/native-install.sh LICENSE "dist/$name/"
           mkdir -p "dist/$name/site"
           cp deploy/website/index.html "dist/$name/site/"
           cp protocol/fcn/NOTICE "dist/$name/FCN-NOTICE"
           cp protocol/fcnv3/internal/echparser/LICENSE "dist/$name/FCN-V3-GO-LICENSE"
-          if [[ ${GITHUB_REF_TYPE:-} == tag ]]; then
+          if [[ -n $RELEASE_TAG ]]; then
             [[ $version =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo 'Invalid fc-node release tag' >&2; exit 1; }
             sed "s|^base=.*|base=https://github.com/fastcat920/FC-Node/releases/download/$version|" deploy/bootstrap.sh > dist/fc-node-install.sh
           else
@@ -250,8 +278,8 @@ jobs:
           tag: ${{ github.ref }}
 
   fc-node-tag-release:
-    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
-    needs: fc-node-bundle
+    if: github.event_name == 'push' && !github.event.deleted && needs.version.outputs.tag != '' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+    needs: [version, fc-node-bundle]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -270,7 +298,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
           [[ $RELEASE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -288,6 +316,23 @@ jobs:
           done
           bootstrap=release/fc-node-linux-amd64/fc-node-install.sh
           cmp "$bootstrap" release/fc-node-linux-arm64/fc-node-install.sh
+          if [[ $GITHUB_REF == refs/heads/main ]]; then
+            git fetch --tags origin main
+            if [[ $(git rev-parse FETCH_HEAD) != "$GITHUB_SHA" ]]; then
+              echo "A newer main commit will publish the release."
+              exit 0
+            fi
+            [[ $(bash .github/build/release-version.sh) == "$RELEASE_TAG" ]] || {
+              echo "::error::Release tags changed during this build. Re-run the workflow."
+              exit 1
+            }
+            if ! git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+              git push origin "$GITHUB_SHA:refs/tags/$RELEASE_TAG"
+            fi
+          fi
+          # Never publish assets under a tag belonging to a different commit.
+          git fetch origin "refs/tags/$RELEASE_TAG"
+          [[ $(git rev-parse 'FETCH_HEAD^{commit}') == "$GITHUB_SHA" ]]
           publish() {
             local draft
             draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null) || draft=''

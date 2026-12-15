@@ -2,6 +2,12 @@
 
 FC-Node 是 Catboard 节点后端，支持 Shadowsocks、VMess、VLESS、Trojan、TUIC、Hysteria 2、AnyTLS 和 FCN v1、v2、v3。
 
+## 自动发布
+
+推送到 `main`（包括合并 PR）后，Build and Release 按最高正式标签递增补丁号，例如 `v0.8.1` 升至 `v0.8.2`。测试、Linux amd64 / arm64 打包、安装验证和校验通过后，工作流才创建标签并发布 Latest。连续推送时只发布仍处于主线顶端的提交。已打标签的同一提交重跑会复用版本号。
+
+仓库需允许发布任务使用 `contents: write` 创建标签及 Release。PR 检查与手动运行工作流不会自动发布。仍可手动推送主线上的正式版本标签。发布不会自动升级服务器。
+
 ## 部署节点
 
 在 Catboard 中保存节点，复制一键安装指令，在 Linux amd64 或 arm64 服务器以 root 执行。安装器选择对应架构的发行包并校验 SHA-256。从面板同步协议、账号、证书和流量配置。同一个节点 ID 再次执行会升级原有 native 服务。
