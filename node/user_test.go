@@ -48,7 +48,7 @@ func TestAmbiguousTrafficBatchIsolatedFromNewTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 	limiter.Init()
-	l := limiter.AddLimiter("fcn-v2", "test", nil, map[int]int{})
+	l := limiter.AddLimiter("fcn-v2", "test", nil)
 	c := &Controller{trafficDir: t.TempDir(), apiClient: api, limiter: l, info: &panel.NodeInfo{Common: &panel.CommonNode{}}, pendingTraffic: []panel.UserTraffic{{UID: 42, Upload: 123, Download: 456}}}
 	if err := c.reportUserTrafficTask(context.Background()); err != nil {
 		t.Fatal(err)
@@ -89,7 +89,7 @@ func TestUnchangedUsersRenewDeadline(t *testing.T) {
 			w.WriteHeader(http.StatusNotModified)
 		default:
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"alive":{}}`))
+			t.Errorf("unexpected panel request: %s", r.URL.Path)
 		}
 	}))
 	defer server.Close()
@@ -100,18 +100,18 @@ func TestUnchangedUsersRenewDeadline(t *testing.T) {
 	}
 	limiter.Init()
 	user := panel.UserInfo{Id: 42, Uuid: "account"}
-	l := limiter.AddLimiter("trojan", "test", []panel.UserInfo{user}, map[int]int{})
+	l := limiter.AddLimiter("trojan", "test", []panel.UserInfo{user})
 	c := &Controller{conf: cfg, apiClient: api, limiter: l, tag: "test"}
 	c.confirmedAt = time.Now().Add(-2 * time.Minute)
 	c.updateDeadline()
 	email := format.UserTag("test", user.Uuid)
-	if _, reject := l.CheckLimit(email, "127.0.0.1", true); !reject {
+	if _, err := l.CheckLimit(email, "127.0.0.1", true); err != limiter.ErrUserListStale {
 		t.Fatal("expired account admitted")
 	}
 	if err = c.nodeInfoMonitor(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, reject := l.CheckLimit(email, "127.0.0.1", true); reject {
+	if _, err := l.CheckLimit(email, "127.0.0.1", true); err != nil {
 		t.Fatal("304 did not restore admission")
 	}
 }

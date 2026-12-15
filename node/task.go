@@ -5,10 +5,10 @@ import (
 	"errors"
 	"time"
 
-	log "github.com/sirupsen/logrus"
 	panel "github.com/fastcat920/FC-Node/api/v2board"
 	"github.com/fastcat920/FC-Node/common/task"
 	vCore "github.com/fastcat920/FC-Node/core"
+	log "github.com/sirupsen/logrus"
 )
 
 func (c *Controller) startTasks(node *panel.NodeInfo) {
@@ -80,26 +80,6 @@ func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
 			"err": err,
 		}).Error("Get user list failed")
 		return nil
-	}
-	// get user alive
-	newA, err := c.apiClient.GetUserAlive(ctx)
-	if err != nil {
-		if c.info.Type == "fcn-v3" && newU != nil {
-			c.apiClient.InvalidateUserListETag()
-		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return err
-		}
-		log.WithFields(log.Fields{
-			"tag": c.tag,
-			"err": err,
-		}).Error("Get alive list failed")
-
-	}
-
-	// update alive list
-	if newA != nil {
-		c.limiter.SetAliveList(newA)
 	}
 	// node no changed, check users
 	if newU == nil {

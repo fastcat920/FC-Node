@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"time"
 
-	log "github.com/sirupsen/logrus"
 	panel "github.com/fastcat920/FC-Node/api/v2board"
 	"github.com/fastcat920/FC-Node/common/task"
 	"github.com/fastcat920/FC-Node/conf"
 	"github.com/fastcat920/FC-Node/core"
 	"github.com/fastcat920/FC-Node/limiter"
+	log "github.com/sirupsen/logrus"
 )
 
 type Controller struct {
@@ -24,7 +24,6 @@ type Controller struct {
 	tag                     string
 	limiter                 *limiter.Limiter
 	userList                []panel.UserInfo
-	aliveMap                map[int]int
 	conf                    *conf.NodeConfig
 	info                    *panel.NodeInfo
 	nodeInfoMonitorPeriodic *task.Task
@@ -73,10 +72,6 @@ func (c *Controller) Prepare() error {
 		}
 	}
 	c.confirmedAt = time.Now()
-	c.aliveMap, err = c.apiClient.GetUserAlive(context.Background())
-	if err != nil {
-		return fmt.Errorf("failed to get user alive list: %s", err)
-	}
 	c.tag = node.Tag
 
 	if node.Security == panel.Tls {
@@ -103,7 +98,7 @@ func (c *Controller) Start(x *core.V2Core) error {
 			return err
 		}
 	}
-	l := limiter.AddLimiter(node.Type, c.tag, users, c.aliveMap)
+	l := limiter.AddLimiter(node.Type, c.tag, users)
 	c.limiter = l
 	c.updateDeadline()
 	// Add new tag

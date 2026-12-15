@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	log "github.com/sirupsen/logrus"
 	panel "github.com/fastcat920/FC-Node/api/v2board"
+	log "github.com/sirupsen/logrus"
 )
 
 func (c *Controller) reportUserTrafficTask(ctx context.Context) (err error) {
@@ -31,12 +31,7 @@ func (c *Controller) reportUserTrafficTask(ctx context.Context) (err error) {
 	if err = c.sendTraffic(ctx); err != nil {
 		return err
 	}
-	if onlineDevice, err := c.limiter.GetOnlineDevice(); err != nil {
-		log.WithFields(log.Fields{
-			"tag": c.tag,
-			"err": err,
-		}).Info("Get online device failed")
-	} else if len(*onlineDevice) > 0 {
+	if onlineDevice := c.limiter.DrainOnlineUsers(); len(onlineDevice) > 0 {
 		var result []panel.OnlineUser
 		var nocountUID = make(map[int]struct{})
 		for _, traffic := range userTraffic {
@@ -45,7 +40,7 @@ func (c *Controller) reportUserTrafficTask(ctx context.Context) (err error) {
 				nocountUID[traffic.UID] = struct{}{}
 			}
 		}
-		for _, online := range *onlineDevice {
+		for _, online := range onlineDevice {
 			if _, ok := nocountUID[online.UID]; !ok {
 				result = append(result, online)
 			}
@@ -67,7 +62,7 @@ func (c *Controller) reportUserTrafficTask(ctx context.Context) (err error) {
 				}
 			}
 		}
-		log.WithField("tag", c.tag).Infof("Total %d online users, %d Reported", len(*onlineDevice), len(result))
+		log.WithField("tag", c.tag).Infof("Total %d online users, %d Reported", len(onlineDevice), len(result))
 	}
 
 	return nil
@@ -83,7 +78,7 @@ func compareUserList(old, new []panel.UserInfo) (deleted, added, modified []pane
 		if o, ok := oldMap[u.Uuid]; !ok {
 			added = append(added, u)
 		} else {
-			if o.SpeedLimit != u.SpeedLimit || o.DeviceLimit != u.DeviceLimit {
+			if o.SpeedLimit != u.SpeedLimit {
 				modified = append(modified, u)
 			}
 			delete(oldMap, u.Uuid)

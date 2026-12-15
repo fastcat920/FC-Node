@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fastcat920/fcnv3"
 	panel "github.com/fastcat920/FC-Node/api/v2board"
 	"github.com/fastcat920/FC-Node/conf"
 	"github.com/fastcat920/FC-Node/limiter"
+	"github.com/fastcat920/fcnv3"
 	"github.com/xtls/xray-core/features/dns"
 	"github.com/xtls/xray-core/transport/pipe"
 )
@@ -184,7 +184,7 @@ func TestFCNV3PanelDispatchTrafficAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	limiter.Init()
-	limiter.AddLimiter(info.Type, tag, identities, map[int]int{})
+	limiter.AddLimiter(info.Type, tag, identities)
 	defer limiter.DeleteLimiter(tag)
 	v := New(conf.New())
 	if err := v.Start([]*panel.NodeInfo{info}); err != nil {

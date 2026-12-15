@@ -9,13 +9,13 @@ import (
 	"strconv"
 	"sync"
 
+	panel "github.com/fastcat920/FC-Node/api/v2board"
+	"github.com/fastcat920/FC-Node/common/format"
+	"github.com/fastcat920/FC-Node/core/app/dispatcher"
 	"github.com/fastcat920/fcn"
 	"github.com/fastcat920/fcnv3"
 	"github.com/metacubex/tls"
 	log "github.com/sirupsen/logrus"
-	panel "github.com/fastcat920/FC-Node/api/v2board"
-	"github.com/fastcat920/FC-Node/common/format"
-	"github.com/fastcat920/FC-Node/core/app/dispatcher"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	xn "github.com/xtls/xray-core/common/net"
@@ -287,8 +287,6 @@ func (n *fcnV3Node) dispatch(v *xcore.Instance, setup, lifetime context.Context,
 	if !authorized || request.Peer == nil || request.Network != "tcp" && request.Network != "udp" {
 		return nil, fcnv3.ErrRejected
 	}
-	// Count the authenticated peer toward the device/IP limit for both tunnel
-	// types. Xray uses Source.Network as its UDP-source accounting switch.
 	source, err := xn.ParseDestination("tcp:" + request.Peer.String())
 	if err != nil || !source.IsValid() || !source.Address.Family().IsIP() {
 		return nil, fcnv3.ErrRejected

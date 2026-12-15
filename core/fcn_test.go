@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fastcat920/fcn"
-	tls "github.com/metacubex/tls"
 	panel "github.com/fastcat920/FC-Node/api/v2board"
 	"github.com/fastcat920/FC-Node/conf"
 	"github.com/fastcat920/FC-Node/limiter"
+	"github.com/fastcat920/fcn"
+	tls "github.com/metacubex/tls"
 )
 
 func TestFCNCertificateRotationWithoutSNI(t *testing.T) {
@@ -99,7 +99,7 @@ func TestFCNAccountTrafficAndRevocation(t *testing.T) {
 			tag := "fcn-test"
 			info := &panel.NodeInfo{Type: "fcn-v" + strconv.Itoa(version), Tag: tag, Security: panel.Tls, Common: &panel.CommonNode{ListenIP: "127.0.0.1", ServerPort: port, CertInfo: &panel.CertInfo{CertMode: "remote", TlsCert: string(certPEM), TlsKey: string(keyPEM)}}}
 			limiter.Init()
-			limiter.AddLimiter(info.Type, tag, []panel.UserInfo{user}, map[int]int{})
+			limiter.AddLimiter(info.Type, tag, []panel.UserInfo{user})
 			vc := New(conf.New())
 			if err := vc.Start([]*panel.NodeInfo{info}); err != nil {
 				t.Fatal(err)

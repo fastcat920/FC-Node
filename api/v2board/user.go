@@ -2,7 +2,6 @@ package panel
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -26,10 +25,6 @@ type UserInfo struct {
 
 type UserListBody struct {
 	Users []UserInfo `json:"users" msgpack:"users"`
-}
-
-type AliveMap struct {
-	Alive map[int]int `json:"alive"`
 }
 
 // GetUserList will pull user from v2board
@@ -100,34 +95,6 @@ func (c *Client) GetUserList(ctx context.Context) ([]UserInfo, error) {
 
 // InvalidateUserListETag requests a full snapshot when runtime application fails.
 func (c *Client) InvalidateUserListETag() { c.userEtag = "" }
-
-// GetUserAlive will fetch the alive_ip count for users
-func (c *Client) GetUserAlive(ctx context.Context) (map[int]int, error) {
-	c.AliveMap = &AliveMap{}
-	const path = "/api/v1/server/UniProxy/alivelist"
-	r, err := c.client.R().
-		SetContext(ctx).
-		ForceContentType("application/json").
-		Get(path)
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
-		}
-		c.AliveMap.Alive = make(map[int]int)
-		return c.AliveMap.Alive, nil
-	}
-	if r == nil || r.RawResponse == nil || r.StatusCode() >= 399 {
-		c.AliveMap.Alive = make(map[int]int)
-		return c.AliveMap.Alive, nil
-	}
-	defer r.RawResponse.Body.Close()
-	if err := json.Unmarshal(r.Body(), c.AliveMap); err != nil {
-		fmt.Printf("unmarshal user alive list error: %s", err)
-		c.AliveMap.Alive = make(map[int]int)
-	}
-
-	return c.AliveMap.Alive, nil
-}
 
 type UserTraffic struct {
 	UID      int

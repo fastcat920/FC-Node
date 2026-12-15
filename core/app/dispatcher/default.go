@@ -179,17 +179,17 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 			common.Interrupt(inboundLink.Reader)
 			return nil, nil, nil, errors.New("get limiter ", sessionInbound.Tag, " error: ", err)
 		}
-		// Speed Limit and Device Limit
-		w, reject := limit.CheckLimit(user.Email,
+		// Check authorization and apply rate limits
+		w, admissionErr := limit.CheckLimit(user.Email,
 			sessionInbound.Source.Address.IP().String(),
 			sessionInbound.Source.Network == net.Network_TCP)
-		if reject {
-			errors.LogInfo(ctx, "Limited ", user.Email, " by conn or ip")
+		if admissionErr != nil {
+			errors.LogInfo(ctx, "Connection rejected: ", admissionErr)
 			common.Close(outboundLink.Writer)
 			common.Close(inboundLink.Writer)
 			common.Interrupt(outboundLink.Reader)
 			common.Interrupt(inboundLink.Reader)
-			return nil, nil, nil, errors.New("Limited ", user.Email, " by conn or ip")
+			return nil, nil, nil, admissionErr
 		}
 		rawManager, _ := d.LinkManagers.LoadOrStore(user.Email, &LinkManager{links: make(map[*ManagedWriter]buf.Reader)})
 		lm := rawManager.(*LinkManager)
@@ -363,15 +363,15 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 			common.Interrupt(outbound.Reader)
 			return errors.New("get limiter ", sessionInbound.Tag, " error: ", err)
 		}
-		// Speed Limit and Device Limit
-		w, reject := limit.CheckLimit(user.Email,
+		// Check authorization and apply rate limits
+		w, admissionErr := limit.CheckLimit(user.Email,
 			sessionInbound.Source.Address.IP().String(),
 			sessionInbound.Source.Network == net.Network_TCP)
-		if reject {
-			errors.LogInfo(ctx, "Limited ", user.Email, " by conn or ip")
+		if admissionErr != nil {
+			errors.LogInfo(ctx, "Connection rejected: ", admissionErr)
 			common.Close(outbound.Writer)
 			common.Interrupt(outbound.Reader)
-			return errors.New("Limited ", user.Email, " by conn or ip")
+			return admissionErr
 		}
 		rawManager, _ := d.LinkManagers.LoadOrStore(user.Email, &LinkManager{links: make(map[*ManagedWriter]buf.Reader)})
 		lm := rawManager.(*LinkManager)

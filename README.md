@@ -8,6 +8,12 @@ FC-Node 是 Catboard 节点后端，支持 Shadowsocks、VMess、VLESS、Trojan�
 
 现有 FastCat v2 节点需要在面板里改用受支持的协议。迁移前先核对旧服务使用的端口与证书路径，并在切换端口时停用旧服务。FCN v1 和 v2 可使用面板配置的证书或固定服务端公钥，FCN v3 使用受信任的证书。按面板配置放行对应的 TCP 或 UDP 端口。
 
+## 设备管理与在线统计
+
+设备配额由面板和设备网关管理。FC-Node 保留账号授权、用户列表有效期检查、限速和流量上报。节点只为在线统计记录来源 IP，继续向 `/api/v1/server/UniProxy/alive` 上报，不再请求 `alivelist`，也不根据 `device_limit` 或来源 IP 数量拒绝连接。
+
+多入口转发时，统计中的 IP 可能是前置出口地址。在线 IP 数不能代表实际设备数。若用户可复制有效订阅凭证在第三方客户端连接，设备网关的登录限制可能无法覆盖这类连接。
+
 ## 上游与许可证
 
 上游源码基线为 [v2node 5c2360f](https://github.com/wyx2685/v2node/commit/5c2360f95db39f61271e701eabdee200ba8075ea)。

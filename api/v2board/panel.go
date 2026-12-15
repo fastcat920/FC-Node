@@ -9,8 +9,8 @@ import (
 
 	"github.com/sirupsen/logrus"
 
-	"github.com/go-resty/resty/v2"
 	"github.com/fastcat920/FC-Node/conf"
+	"github.com/go-resty/resty/v2"
 )
 
 // Panel is the interface for different panel's api.
@@ -25,7 +25,6 @@ type Client struct {
 	userEtag         string
 	responseBodyHash string
 	UserList         *UserListBody
-	AliveMap         *AliveMap
 }
 
 func New(c *conf.NodeConfig) (*Client, error) {
@@ -51,7 +50,6 @@ func New(c *conf.NodeConfig) (*Client, error) {
 		APIHost:  c.APIHost,
 		NodeId:   c.NodeID,
 		UserList: &UserListBody{},
-		AliveMap: &AliveMap{},
 	}, nil
 }
 
