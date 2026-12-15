@@ -204,21 +204,36 @@ func waitHealthy(ctx context.Context, item Instance) error {
 	}
 	return nil
 }
-func (m *Manager) update(ctx context.Context, item Instance, version string) error {
+
+type preparedUpdate struct {
+	release release
+	binary  string
+	cleanup func()
+}
+
+// Resolve and verify one package for the whole batch. Each instance still
+// gets its own configuration check, backup and recovery.
+func prepareUpdate(ctx context.Context, version string) (preparedUpdate, error) {
 	r, err := resolve(ctx, version)
 	if err != nil {
-		return err
+		return preparedUpdate{}, err
 	}
-	fmt.Fprintf(m.Out, "%s\n当前 %s\n目标 %s 发布 %s 提交引用 %s\n", item.Name, item.version(ctx), r.Tag, r.Published, r.Target)
 	dir, err := os.MkdirTemp("", "fc-node-release-")
 	if err != nil {
-		return err
+		return preparedUpdate{}, err
 	}
-	defer os.RemoveAll(dir)
+	cleanup := func() { os.RemoveAll(dir) }
 	binary, err := download(ctx, dir, r)
 	if err != nil {
-		return err
+		cleanup()
+		return preparedUpdate{}, err
 	}
+	return preparedUpdate{r, binary, cleanup}, nil
+}
+
+func (m *Manager) update(ctx context.Context, item Instance, update preparedUpdate) error {
+	r, binary := update.release, update.binary
+	fmt.Fprintf(m.Out, "当前 %s\n目标 %s 发布 %s 提交引用 %s\n", item.version(ctx), r.Tag, r.Published, r.Target)
 	// A new binary must understand the old configuration before stopping the service.
 	report, err := output(ctx, binary, "check", "-c", item.Config)
 	if err != nil {

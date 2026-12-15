@@ -15,7 +15,6 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -193,7 +192,8 @@ func (m *Manager) status(ctx context.Context) error {
 		fmt.Fprintln(m.Out, "没有已安装节点")
 		return nil
 	}
-	for _, item := range items {
+	for i, item := range items {
+		m.separator(i)
 		fmt.Fprintf(m.Out, "%s  %s  %s\n  %s\n", item.Name, item.state(ctx), panelLabel(item.Config), item.version(ctx))
 	}
 	return nil
@@ -280,17 +280,18 @@ func (m *Manager) Register(root *cobra.Command, version string) {
 				return err
 			}
 			defer unlock()
+			var update preparedUpdate
 			if action == "update" {
-				release, err := resolve(c.Context(), versionFlag)
+				update, err = prepareUpdate(c.Context(), versionFlag)
 				if err != nil {
 					return err
 				}
-				versionFlag = release.Tag
+				defer update.cleanup()
 			}
 			for _, item := range items {
 				switch action {
 				case "update":
-					err = m.update(c.Context(), item, versionFlag)
+					err = m.update(c.Context(), item, update)
 				case "rollback":
 					err = m.rollback(c.Context(), item)
 				case "uninstall":
@@ -321,116 +322,6 @@ func (m *Manager) Register(root *cobra.Command, version string) {
 		root.AddCommand(cmd)
 	}
 }
-func (m *Manager) menu(ctx context.Context, version string) error {
-	if err := requireLinux(); err != nil {
-		return err
-	}
-	for {
-		fmt.Fprintf(m.Out, "\nFC-Node 管理 %s\n1 查看节点状态\n2 添加节点\n3 启动 / 停止 / 重启\n4 查看日志\n5 更新\n6 回退版本\n7 检查配置\n8 查看版本详情\n9 卸载节点\n0 退出\n", version)
-		choice, err := m.line("请选择: ")
-		if err != nil {
-			return err
-		}
-		if choice == "0" {
-			return nil
-		}
-		if choice == "8" {
-			if err := m.Versions(ctx); err != nil {
-				fmt.Fprintln(m.Out, err)
-			}
-			continue
-		}
-		if choice == "1" {
-			if err := m.status(ctx); err != nil {
-				fmt.Fprintln(m.Out, err)
-			}
-			continue
-		}
-		if choice == "2" {
-			if err := m.add(ctx); err != nil {
-				fmt.Fprintln(m.Out, err)
-			}
-			continue
-		}
-		items, err := Discover("/etc/systemd/system")
-		if err != nil {
-			return err
-		}
-		for i, item := range items {
-			currentVersion := "版本未知"
-			firstLine := strings.SplitN(item.version(ctx), "\n", 2)[0]
-			fields := strings.Fields(firstLine)
-			if len(fields) >= 2 {
-				currentVersion = fields[1]
-			}
-			fmt.Fprintf(m.Out, "%d. %s %s  [%s]\n", i+1, item.Name, panelLabel(item.Config), currentVersion)
-		}
-		answer, err := m.line("输入实例序号或完整名称（回车返回）: ")
-		if err != nil {
-			return err
-		}
-		if answer == "" {
-			continue
-		}
-		if index, e := strconv.Atoi(answer); e == nil && index > 0 && index <= len(items) {
-			answer = items[index-1].Name
-		}
-		selected, err := m.selectInstances(answer, false)
-		if err != nil {
-			fmt.Fprintln(m.Out, err)
-			continue
-		}
-		item := selected[0]
-		if choice == "4" {
-			p := exec.CommandContext(ctx, "journalctl", "-u", item.Name+".service", "-n", "100", "--no-pager")
-			p.Stdout = m.Out
-			p.Stderr = m.Out
-			err = p.Run()
-		} else if choice == "7" {
-			p := exec.CommandContext(ctx, item.Binary, "check", "-c", item.Config)
-			p.Stdout = m.Out
-			p.Stderr = m.Out
-			err = p.Run()
-		} else {
-			unlock, e := lock()
-			if e != nil {
-				fmt.Fprintln(m.Out, e)
-				continue
-			}
-			switch choice {
-			case "3":
-				action, e := m.line("输入 start / stop / restart: ")
-				if e != nil {
-					err = e
-				} else if action == "start" || action == "stop" || action == "restart" {
-					err = service(ctx, action, item)
-				} else {
-					err = errors.New("无效操作")
-				}
-			case "5":
-				v, e := m.line("目标版本（回车为最新正式版）: ")
-				if e != nil {
-					err = e
-				} else {
-					err = m.update(ctx, item, v)
-				}
-			case "6":
-				err = m.rollback(ctx, item)
-			case "9":
-				err = m.uninstall(ctx, item, false)
-			default:
-				err = errors.New("无效选项")
-			}
-			unlock()
-		}
-		if err != nil {
-			fmt.Fprintln(m.Out, "操作失败", err)
-		} else {
-			fmt.Fprintln(m.Out, "操作完成")
-		}
-	}
-}
-
 func (m *Manager) Versions(ctx context.Context) error {
 	if err := requireLinux(); err != nil {
 		return err
@@ -439,7 +330,8 @@ func (m *Manager) Versions(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, item := range items {
+	for i, item := range items {
+		m.separator(i)
 		fmt.Fprintf(m.Out, "%s\n安装程序 %s\n配置 %s\n%s\n", item.Name, item.Binary, item.Config, item.version(ctx))
 		pid, err := output(ctx, "systemctl", "show", item.Name+".service", "-p", "MainPID", "--value")
 		if err == nil && regexp.MustCompile(`^[1-9][0-9]*$`).MatchString(pid) {
