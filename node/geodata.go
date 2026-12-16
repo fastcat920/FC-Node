@@ -84,7 +84,7 @@ func prepareGeo(n *conf.NodeConfig, cacheOnly bool) (*geoSnapshot, error) {
 		if source.URL == "" {
 			continue
 		}
-		name, err := downloadGeo(dir, kind, source)
+		name, err := fetchGeo(dir, kind, source, geoInterval(cfg))
 		if err != nil {
 			return nil, fmt.Errorf("%s update: %w", kind, err)
 		}
@@ -96,6 +96,9 @@ func prepareGeo(n *conf.NodeConfig, cacheOnly bool) (*geoSnapshot, error) {
 
 func downloadGeo(dir, kind string, src conf.GeoSource) (string, error) {
 	client := http.Client{Timeout: 45 * time.Second}
+	if strings.HasPrefix(src.URL, "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/") {
+		client.Timeout = 3 * time.Minute
+	}
 	response, err := client.Get(src.URL)
 	if err != nil {
 		return "", err

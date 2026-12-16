@@ -37,18 +37,27 @@ func Prepare(config conf.NodeConfig, logging conf.LogConfig, reload func(), curr
 	if info == nil {
 		return nil, fmt.Errorf("panel returned no initial configuration")
 	}
+	if config.DNS != nil {
+		info.Common.DNS = slices.Clone(config.DNS)
+		for i := range info.Common.DNS {
+			info.Common.DNS[i].Domains = slices.Clone(info.Common.DNS[i].Domains)
+		}
+	}
+	// Keep Runtime.Config equal to the panel-independent local settings.
+	effective := config
+	effective.GeoData = geoConfig(config.GeoData, info)
 	var geo *geoSnapshot
 	// On process restart, use the last accepted snapshot before refreshing remotely.
 	if current == nil {
-		geo, err = prepareGeo(&config, true)
+		geo, err = prepareGeo(&effective, true)
 		if errors.Is(err, os.ErrNotExist) {
-			geo, err = prepareGeo(&config, false)
+			geo, err = prepareGeo(&effective, false)
 		}
 	} else {
-		geo, err = prepareGeo(&config, false)
+		geo, err = prepareGeo(&effective, false)
 		if err != nil {
 			updateErr := err
-			geo, err = prepareGeo(&config, true)
+			geo, err = prepareGeo(&effective, true)
 			if err != nil {
 				return nil, updateErr
 			}
@@ -62,16 +71,11 @@ func Prepare(config conf.NodeConfig, logging conf.LogConfig, reload func(), curr
 		if err := geo.commit(); err != nil {
 			return nil, err
 		}
+		current.publishGeoStatus()
 		return current, nil
 	}
-	if config.DNS != nil {
-		info.Common.DNS = slices.Clone(config.DNS)
-		for i := range info.Common.DNS {
-			info.Common.DNS[i].Domains = slices.Clone(info.Common.DNS[i].Domains)
-		}
-	}
 	geo.bind(info)
-	c := NewController(api, &config, info)
+	c := NewController(api, &effective, info)
 	if err = c.Prepare(); err != nil {
 		return nil, err
 	}
@@ -92,9 +96,15 @@ func (r *Runtime) Activate() error {
 	if err := r.geo.commit(); err != nil {
 		log.WithError(err).Error("Persist accepted Geo snapshot")
 	}
+	r.publishGeoStatus()
 	return nil
 }
-func (r *Runtime) Close() error { return errors.Join(r.controller.Close(), r.core.Close()) }
+func (r *Runtime) Close() error {
+	if path := r.geoStatusPath(); path != "" {
+		_ = os.Remove(path)
+	}
+	return errors.Join(r.controller.Close(), r.core.Close())
+}
 
 func (r *Runtime) Restore() error {
 	v := core.New(&conf.Conf{LogConfig: r.Log})

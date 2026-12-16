@@ -203,6 +203,18 @@ func (m *Manager) status(ctx context.Context) error {
 			pid, _ := strconv.Atoi(raw)
 			id, _ := strconv.Atoi(item.Name[strings.LastIndexByte(item.Name, '-')+1:])
 			if err == nil {
+				if path := nodestats.Path(pid, id); path != "" {
+					if raw, e := os.ReadFile(path + ".geo"); e == nil {
+						var databases map[string]int64
+						if json.Unmarshal(raw, &databases) == nil {
+							for _, kind := range []string{"geosite", "geoip"} {
+								if ts := databases[kind]; ts > 0 {
+									fmt.Fprintf(m.Out, "  %s 可用  数据文件时间 %s\n", kind, time.Unix(ts, 0).Format("2006-01-02 15:04:05"))
+								}
+							}
+						}
+					}
+				}
 				if details := nodestats.Read(nodestats.Path(pid, id)); details != "" {
 					fmt.Fprintln(m.Out, details)
 				}
