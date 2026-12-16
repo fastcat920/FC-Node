@@ -102,7 +102,7 @@ func (c *Controller) Start(x *core.V2Core) error {
 	c.limiter = l
 	c.updateDeadline()
 	// Add new tag
-	err := c.server.AddNode(c.tag, node)
+	err := c.server.AddNodeWithLimits(c.tag, node, c.conf.FCNV3)
 	if err != nil {
 		return fmt.Errorf("add new node error: %s", err)
 	}

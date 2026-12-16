@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"time"
 
 	panel "github.com/fastcat920/FC-Node/api/v2board"
 	"github.com/fastcat920/FC-Node/common/format"
@@ -64,7 +65,7 @@ func fcnV3Certificate(ci *panel.CertInfo) (*tls.Config, error) {
 	return cfg, nil
 }
 
-func (v *V2Core) addFCNV3(tag string, info *panel.NodeInfo) error {
+func (v *V2Core) addFCNV3(tag string, info *panel.NodeInfo, limits fcnv3.ConnectionLimits) error {
 	if info.Security != panel.Tls || info.Common == nil {
 		return errors.New("FCN v3 requires TLS")
 	}
@@ -78,6 +79,10 @@ func (v *V2Core) addFCNV3(tag string, info *panel.NodeInfo) error {
 	}
 	n := &fcnV3Node{tag: tag, done: make(chan struct{}), dns: dnsClient, dnsSlots: make(chan struct{}, 32)}
 	n.server, err = fcnv3.NewServer(fcnv3.ServerConfig{
+		ConnectionLimits: limits,
+		OnConnectionRejected: func(reason string, used int, stats fcnv3.ConnectionStats) {
+			log.WithFields(log.Fields{"node_id": info.Id, "reason": reason, "used": used, "active": stats.Active, "max": stats.MaxConnections, "max_per_ip": stats.MaxConnectionsPerIP}).Warn("FCN v3 QUIC connection rejected")
+		},
 		TLSConfig: tlsConfig, EnableUDP: true, ConfigureQUIC: fcn.ApplyQUICBBR,
 		OnConnectRejected: func(network, reason string) {
 			log.WithFields(log.Fields{"tag": tag, "network": network, "reason": reason}).
@@ -106,6 +111,7 @@ func (v *V2Core) addFCNV3(tag string, info *panel.NodeInfo) error {
 	}
 	v.fcnV3Nodes[tag] = n
 	v.fcnMu.Unlock()
+	go n.reportCapacity(info.Id)
 	go func() {
 		defer close(n.done)
 		defer n.stop()
@@ -114,6 +120,26 @@ func (v *V2Core) addFCNV3(tag string, info *panel.NodeInfo) error {
 		}
 	}()
 	return nil
+}
+
+func (n *fcnV3Node) reportCapacity(nodeID int) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	var previous fcnv3.ConnectionStats
+	for {
+		stats := n.server.ConnectionStats()
+		if stats != previous {
+			log.WithFields(log.Fields{"node_id": nodeID, "active": stats.Active, "peak": stats.Peak,
+				"max": stats.MaxConnections, "max_per_ip": stats.MaxConnectionsPerIP, "idle_seconds": stats.IdleTimeoutSeconds,
+				"accepted": stats.Accepted, "released": stats.Released, "global_rejected": stats.GlobalRejected, "source_rejected": stats.SourceRejected}).Info("FCN v3 QUIC capacity")
+			previous = stats
+		}
+		select {
+		case <-n.done:
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func (n *fcnV3Node) stop() {

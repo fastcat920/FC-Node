@@ -4,11 +4,16 @@ import (
 	"fmt"
 
 	panel "github.com/fastcat920/FC-Node/api/v2board"
+	"github.com/fastcat920/fcnv3"
 )
 
 func (v *V2Core) AddNode(tag string, info *panel.NodeInfo) error {
+	return v.AddNodeWithLimits(tag, info, fcnv3.ConnectionLimits{})
+}
+
+func (v *V2Core) AddNodeWithLimits(tag string, info *panel.NodeInfo, limits fcnv3.ConnectionLimits) error {
 	if info.Type == "fcn-v3" {
-		return v.addFCNV3(tag, info)
+		return v.addFCNV3(tag, info, limits)
 	}
 	if isFCN(info.Type) {
 		return v.addFCN(tag, info)

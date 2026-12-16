@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/fastcat920/fcnv3"
 	"github.com/spf13/viper"
 )
 
@@ -40,6 +41,7 @@ type DNSUpstream struct {
 	Via     string   `json:"via"`
 }
 type NodeConfig struct {
+	FCNV3            fcnv3.ConnectionLimits
 	GeoData          GeoConfig
 	DNS              []DNSUpstream
 	TrafficDir       string
@@ -80,6 +82,9 @@ func (p *Conf) LoadFromPath(filePath string) error {
 	}
 	for i := range p.NodeConfigs {
 		n := &p.NodeConfigs[i]
+		if _, err := n.FCNV3.WithDefaults(); err != nil {
+			return fmt.Errorf("node %d: %w", n.NodeID, err)
+		}
 		if n.GeoData.RefreshInterval < 0 {
 			return fmt.Errorf("negative Geo refresh interval")
 		}

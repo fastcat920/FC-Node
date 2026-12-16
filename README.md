@@ -20,6 +20,22 @@ FC-Node 是 Catboard 节点后端，支持 Shadowsocks、VMess、VLESS、Trojan�
 
 多入口转发时，统计中的 IP 可能是前置出口地址。在线 IP 数不能代表实际设备数。若用户可复制有效订阅凭证在第三方客户端连接，设备网关的登录限制可能无法覆盖这类连接。
 
+## FCN v3 前置转发与连接容量
+
+每个节点实例独立计算 QUIC 连接数。默认上限为 256，单 IP 上限默认关闭，空闲超时默认 30 秒。已有配置无需修改。在本地配置的 `Nodes` 对应条目内可选填以下字段。
+
+```json
+"FCNV3": {
+  "MaxConnections": 256,
+  "MaxConnectionsPerIP": 0,
+  "IdleTimeoutSeconds": 30
+}
+```
+
+`MaxConnections` 为 0 时使用默认总上限。单 IP 上限不得超过总上限，多个用户共用前置出口时建议保持 0。空闲超时可设 5 至 600 秒，0 使用默认值，实际超时还取决于对端协商。连接数与并发流数独立，原有 TCP、UDP 流保护仍生效。
+
+启动及每分钟统计变化时，查看日志 `FCN v3 QUIC capacity`。其中 `active` 为当前占用，`peak` 为峰值，`accepted`、`released` 为累计接收和释放数，`global_rejected`、`source_rejected` 为累计总量及单 IP 超限次数。计数随实例重启重置。超限时另有 `FCN v3 QUIC connection rejected` 日志，同类每 10 秒最多一条，计数不受影响。
+
 ## 上游与许可证
 
 上游源码基线为 [v2node 5c2360f](https://github.com/wyx2685/v2node/commit/5c2360f95db39f61271e701eabdee200ba8075ea)。

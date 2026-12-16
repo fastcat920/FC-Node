@@ -30,15 +30,17 @@ type DispatchRequest struct {
 }
 
 type ServerConfig struct {
-	TLSConfig      *tls.Config
-	Credentials    []Credential
-	Targets        []string
-	UDPTargets     []string
-	UDPIdleTimeout time.Duration
-	AdaptiveWrites bool
-	Padding        bool
-	QUICTrace      func(context.Context, bool, quic.ConnectionID) qlogwriter.Trace
-	ConfigureQUIC  func(*quic.Conn)
+	ConnectionLimits     ConnectionLimits
+	OnConnectionRejected func(reason string, used int, stats ConnectionStats)
+	TLSConfig            *tls.Config
+	Credentials          []Credential
+	Targets              []string
+	UDPTargets           []string
+	UDPIdleTimeout       time.Duration
+	AdaptiveWrites       bool
+	Padding              bool
+	QUICTrace            func(context.Context, bool, quic.ConnectionID) qlogwriter.Trace
+	ConfigureQUIC        func(*quic.Conn)
 	// Dispatch delegates dialing, egress policy and metering to the host.
 	// TCP must support CloseWrite. UDP must be bound to Target and preserve
 	// datagram boundaries. Close must unblock pending reads and writes.
@@ -53,30 +55,30 @@ type ServerConfig struct {
 }
 
 type Server struct {
-	tls                 *tls.Config
-	echKeys             atomic.Pointer[[]tls.EncryptedClientHelloKey]
-	http                *http3.Server
-	targets             map[string]struct{}
-	udpTargets          map[string]struct{}
-	udpIdleTimeout      time.Duration
-	adaptiveWrites      bool
-	padding             bool
-	quicTrace           func(context.Context, bool, quic.ConnectionID) qlogwriter.Trace
-	configureQUIC       func(*quic.Conn)
-	dispatch            func(context.Context, context.Context, DispatchRequest) (net.Conn, error)
-	enableUDP           bool
-	ctx                 context.Context
-	cancel              context.CancelFunc
-	mu                  sync.Mutex
-	keys                map[string][32]byte
-	leases              map[*lease]struct{}
-	listening           bool
-	listener            *quic.Listener
-	peers               chan struct{}
-	addressPeers        map[string]int
-	onConnectRejected   func(network, reason string)
-	rejectionMu         sync.Mutex
-	nextRejectionReport map[[2]string]time.Time
+	tls                  *tls.Config
+	echKeys              atomic.Pointer[[]tls.EncryptedClientHelloKey]
+	http                 *http3.Server
+	targets              map[string]struct{}
+	udpTargets           map[string]struct{}
+	udpIdleTimeout       time.Duration
+	adaptiveWrites       bool
+	padding              bool
+	quicTrace            func(context.Context, bool, quic.ConnectionID) qlogwriter.Trace
+	configureQUIC        func(*quic.Conn)
+	dispatch             func(context.Context, context.Context, DispatchRequest) (net.Conn, error)
+	enableUDP            bool
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	mu                   sync.Mutex
+	keys                 map[string][32]byte
+	leases               map[*lease]struct{}
+	listening            bool
+	listener             *quic.Listener
+	capacity             connectionCapacity
+	onConnectionRejected func(string, int, ConnectionStats)
+	onConnectRejected    func(network, reason string)
+	rejectionMu          sync.Mutex
+	nextRejectionReport  map[[2]string]time.Time
 }
 
 type lease struct {
@@ -135,12 +137,19 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 			return nil, err
 		}
 	}
+	limits, limitErr := cfg.ConnectionLimits.WithDefaults()
+	if limitErr != nil {
+		return nil, limitErr
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{tls: tc, targets: targets, ctx: ctx, cancel: cancel, leases: make(map[*lease]struct{}), peers: make(chan struct{}, 64),
-		addressPeers: make(map[string]int), udpTargets: udpTargets, udpIdleTimeout: udpIdle, adaptiveWrites: cfg.AdaptiveWrites, padding: cfg.Padding, quicTrace: cfg.QUICTrace,
+	s := &Server{tls: tc, targets: targets, ctx: ctx, cancel: cancel, leases: make(map[*lease]struct{}), onConnectionRejected: cfg.OnConnectionRejected,
+		capacity: connectionCapacity{stats: ConnectionStats{ConnectionLimits: limits}}, udpTargets: udpTargets, udpIdleTimeout: udpIdle, adaptiveWrites: cfg.AdaptiveWrites, padding: cfg.Padding, quicTrace: cfg.QUICTrace,
 		configureQUIC: cfg.ConfigureQUIC, dispatch: cfg.Dispatch, enableUDP: len(udpTargets) > 0 || cfg.Dispatch != nil && cfg.EnableUDP,
 		onConnectRejected: cfg.OnConnectRejected}
-	if s.onConnectRejected != nil {
+	if limits.MaxConnectionsPerIP > 0 {
+		s.capacity.bySource = make(map[string]int)
+	}
+	if s.onConnectRejected != nil || s.onConnectionRejected != nil {
 		s.nextRejectionReport = make(map[[2]string]time.Time)
 	}
 	requireECH := echKeys != nil
@@ -173,6 +182,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 
 func (s *Server) quicOptions() *quic.Config {
 	q := quicProfile()
+	q.MaxIdleTimeout = time.Duration(s.capacity.stats.IdleTimeoutSeconds) * time.Second
 	q.EnableDatagrams = s.enableUDP
 	q.Tracer = s.quicTrace
 	return q
@@ -202,49 +212,28 @@ func (s *Server) Serve(packet net.PacketConn) error {
 		if e != nil {
 			return e
 		}
-		select {
-		case s.peers <- struct{}{}:
-		default:
+		source, _, err := net.SplitHostPort(q.RemoteAddr().String())
+		if err != nil {
 			q.CloseWithError(0x107, "")
 			continue
 		}
-		source, _, err := net.SplitHostPort(q.RemoteAddr().String())
-		if err != nil || !s.reserveSource(source) {
-			<-s.peers
-			q.CloseWithError(0x107, "")
+		if reason, used := s.reserveSource(source); reason != "" {
+			q.CloseWithError(0x107, reason)
+			if s.onConnectionRejected != nil && s.shouldReport("quic", reason) {
+				s.onConnectionRejected(reason, used, s.ConnectionStats())
+			}
 			continue
 		}
 		if s.configureQUIC != nil {
 			s.configureQUIC(q)
 		}
 		go func() {
-			defer func() { s.releaseSource(source); <-s.peers }()
+			defer s.releaseSource(source)
 			stop := context.AfterFunc(s.ctx, func() { q.CloseWithError(0, "") })
 			defer stop()
 			defer q.CloseWithError(0, "")
 			_ = s.http.ServeQUICConn(q)
 		}()
-	}
-}
-
-const maxConnectionsPerAddress = 16
-
-func (s *Server) reserveSource(source string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.addressPeers[source] >= maxConnectionsPerAddress {
-		return false
-	}
-	s.addressPeers[source]++
-	return true
-}
-
-func (s *Server) releaseSource(source string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.addressPeers[source]--
-	if s.addressPeers[source] == 0 {
-		delete(s.addressPeers, source)
 	}
 }
 
@@ -349,18 +338,8 @@ func (s *Server) authenticateFor(kind string, sc *serverConnection, value, targe
 }
 
 func (s *Server) rejectConnect(w http.ResponseWriter, network, reason string) {
-	if s.onConnectRejected != nil {
-		key := [2]string{network, reason}
-		s.rejectionMu.Lock()
-		now := time.Now()
-		report := !now.Before(s.nextRejectionReport[key])
-		if report {
-			s.nextRejectionReport[key] = now.Add(10 * time.Second)
-		}
-		s.rejectionMu.Unlock()
-		if report {
-			s.onConnectRejected(network, reason)
-		}
+	if s.onConnectRejected != nil && s.shouldReport(network, reason) {
+		s.onConnectRejected(network, reason)
 	}
 	http.Error(w, "Forbidden", http.StatusForbidden)
 }
