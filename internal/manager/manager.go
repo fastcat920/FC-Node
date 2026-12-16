@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fastcat920/FC-Node/internal/nodestats"
 	"github.com/mattn/go-isatty"
 	"io"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -194,7 +196,18 @@ func (m *Manager) status(ctx context.Context) error {
 	}
 	for i, item := range items {
 		m.separator(i)
-		fmt.Fprintf(m.Out, "%s  %s  %s\n  %s\n", item.Name, item.state(ctx), panelLabel(item.Config), item.version(ctx))
+		state := item.state(ctx)
+		fmt.Fprintf(m.Out, "%s  %s  %s\n  %s\n", item.Name, state, panelLabel(item.Config), item.version(ctx))
+		if state == "active" {
+			raw, err := output(ctx, "systemctl", "show", item.Name+".service", "-p", "MainPID", "--value")
+			pid, _ := strconv.Atoi(raw)
+			id, _ := strconv.Atoi(item.Name[strings.LastIndexByte(item.Name, '-')+1:])
+			if err == nil {
+				if details := nodestats.Read(nodestats.Path(pid, id)); details != "" {
+					fmt.Fprintln(m.Out, details)
+				}
+			}
+		}
 	}
 	return nil
 }

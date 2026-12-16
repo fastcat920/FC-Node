@@ -29,7 +29,7 @@ const (
 	MaxUDPPayload = 1150
 
 	// DefaultUDPIdleTimeout is used when the server has no explicit UDP timeout.
-	DefaultUDPIdleTimeout = 30 * time.Second
+	DefaultUDPIdleTimeout = 60 * time.Second
 )
 
 var (
@@ -211,7 +211,7 @@ func (a *UDPAssociation) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 	if streamCtx.Err() != nil {
 		return nil, net.ErrClosed
 	}
-	payload, err := receiveUDPPayload(ctx, a.stream)
+	payload, err := receiveUDPPayload(ctx, a.stream, nil)
 	if streamCtx.Err() != nil {
 		return nil, net.ErrClosed
 	}
@@ -237,13 +237,19 @@ func sendUDPPayload(stream interface{ SendDatagram([]byte) error }, payload []by
 
 func receiveUDPPayload(ctx context.Context, stream interface {
 	ReceiveDatagram(context.Context) ([]byte, error)
-}) ([]byte, error) {
+}, oversize func()) ([]byte, error) {
 	for ctx.Err() == nil {
 		wire, err := stream.ReceiveDatagram(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if id, n, err := quicvarint.Parse(wire); err == nil && id == 0 && len(wire)-n <= MaxUDPPayload {
+		if id, n, err := quicvarint.Parse(wire); err == nil && id == 0 {
+			if len(wire)-n > MaxUDPPayload {
+				if oversize != nil {
+					oversize()
+				}
+				continue
+			}
 			return wire[n:], nil
 		}
 	}
@@ -284,7 +290,7 @@ func (s *Server) handleUDP(w http.ResponseWriter, r *http.Request) {
 		s.rejectConnect(w, "udp", "target_not_allowed")
 		return
 	}
-	account, lease, release, rejection := s.authenticateFor(udpAuthKind, sc, auth[0], target, body.StreamID())
+	account, lease, release, rejection := s.authenticateFor(r.Context(), udpAuthKind, sc, auth[0], target, body.StreamID())
 	if rejection != "" {
 		s.rejectConnect(w, "udp", rejection)
 		return
@@ -296,13 +302,14 @@ func (s *Server) handleUDP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	stop := context.AfterFunc(r.Context(), cancel)
 	defer stop()
-	setup, cancelSetup := context.WithTimeout(ctx, 4*time.Second)
+	setup, cancelSetup := context.WithTimeout(ctx, 8*time.Second)
 	defer cancelSetup()
 	if err := requireUDPSettings(setup, sc.conn, settings, false); err != nil {
 		s.rejectConnect(w, "udp", "udp_settings_failed")
 		return
 	}
 	up, err := s.dialTarget(setup, ctx, sc, account, "udp", target)
+	s.recordSetup(setup, err)
 	if err != nil {
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 		return
@@ -323,10 +330,10 @@ func (s *Server) handleUDP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stream := writer.HTTPStream()
-	relayUDP(ctx, stream, up, s.udpIdleTimeout)
+	s.relayUDP(ctx, stream, up, s.udpIdleTimeout)
 }
 
-func relayUDP(ctx context.Context, stream *http3.Stream, udp net.Conn, idle time.Duration) {
+func (s *Server) relayUDP(ctx context.Context, stream *http3.Stream, udp net.Conn, idle time.Duration) {
 	ctx, cancel := context.WithCancel(ctx)
 	abort := func() {
 		cancel()
@@ -352,7 +359,7 @@ func relayUDP(ctx context.Context, stream *http3.Stream, udp net.Conn, idle time
 	relays.Go(func() {
 		defer cancel()
 		for {
-			payload, err := receiveUDPPayload(ctx, stream)
+			payload, err := receiveUDPPayload(ctx, stream, s.recordOversize)
 			if err != nil || ctx.Err() != nil {
 				return
 			}
@@ -371,10 +378,12 @@ func relayUDP(ctx context.Context, stream *http3.Stream, udp net.Conn, idle time
 				return
 			}
 			if n > MaxUDPPayload {
+				s.recordOversize()
 				continue
 			}
 			if err := sendUDPPayload(stream, packet[:n]); err != nil {
 				if _, tooLarge := errors.AsType[*quic.DatagramTooLargeError](err); tooLarge {
+					s.recordOversize()
 					continue
 				}
 				return

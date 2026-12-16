@@ -1,6 +1,7 @@
 package fcnv3
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"io"
@@ -55,6 +56,7 @@ type ServerConfig struct {
 }
 
 type Server struct {
+	waiters              list.List
 	tls                  *tls.Config
 	echKeys              atomic.Pointer[[]tls.EncryptedClientHelloKey]
 	http                 *http3.Server
@@ -91,9 +93,10 @@ type lease struct {
 
 type serverConnectionKey struct{}
 type serverConnection struct {
-	conn    *quic.Conn
-	binding []byte
-	padding downlinkPaddingBudget
+	active, udp int
+	conn        *quic.Conn
+	binding     []byte
+	padding     downlinkPaddingBudget
 }
 
 func NewServer(cfg ServerConfig) (*Server, error) {
@@ -182,6 +185,8 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 
 func (s *Server) quicOptions() *quic.Config {
 	q := quicProfile()
+	q.HandshakeIdleTimeout = 8 * time.Second
+	q.MaxIncomingStreams = int64(s.capacity.stats.MaxQUICStreams)
 	q.MaxIdleTimeout = time.Duration(s.capacity.stats.IdleTimeoutSeconds) * time.Second
 	q.EnableDatagrams = s.enableUDP
 	q.Tracer = s.quicTrace
@@ -287,38 +292,23 @@ func (s *Server) ReplaceCredentials(creds []Credential) error {
 	return nil
 }
 
-func (s *Server) authenticateFor(kind string, sc *serverConnection, value, target string, id quic.StreamID) (accountID string, life context.Context, release func(), rejection string) {
+func (s *Server) authenticateFor(req context.Context, kind string, sc *serverConnection, value, target string, id quic.StreamID) (accountID string, life context.Context, release func(), rejection string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	name, key, ok := verifyValueFor(kind, value, sc.binding, target, id, s.keys)
-	switch {
-	case !ok:
+	if !ok {
+		s.capacity.stats.AuthFailed++
 		return "", nil, nil, "authentication_failed"
-	case s.ctx.Err() != nil:
-		return "", nil, nil, "server_closing"
-	case len(s.leases) >= 128:
-		return "", nil, nil, "global_stream_limit"
 	}
 	isUDP := kind == udpAuthKind
-	connection, udp, connectionUDP := 0, 0, 0
-	for active := range s.leases {
-		if active.conn == sc {
-			connection++
-		}
-		if active.udp {
-			udp++
-			if active.conn == sc {
-				connectionUDP++
-			}
-		}
+	if reason := s.acquire(req, sc.conn.Context(), sc, isUDP); reason != "" {
+		return "", nil, nil, reason
 	}
-	switch {
-	case connection >= 16:
-		return "", nil, nil, "connection_stream_limit"
-	case isUDP && udp >= 32:
-		return "", nil, nil, "udp_stream_limit"
-	case isUDP && connectionUDP >= 8:
-		return "", nil, nil, "udp_connection_stream_limit"
+	// Credentials can change while waiting.
+	if current, valid := s.keys[name]; !valid || current != key {
+		s.giveBack(sc, isUDP)
+		s.capacity.stats.AuthFailed++
+		return "", nil, nil, "authentication_failed"
 	}
 	var ctx context.Context
 	var cancel context.CancelFunc
@@ -332,6 +322,7 @@ func (s *Server) authenticateFor(kind string, sc *serverConnection, value, targe
 	return name, ctx, func() {
 		s.mu.Lock()
 		delete(s.leases, l)
+		s.giveBack(sc, isUDP)
 		s.mu.Unlock()
 		cancel()
 	}, ""
@@ -340,6 +331,11 @@ func (s *Server) authenticateFor(kind string, sc *serverConnection, value, targe
 func (s *Server) rejectConnect(w http.ResponseWriter, network, reason string) {
 	if s.onConnectRejected != nil && s.shouldReport(network, reason) {
 		s.onConnectRejected(network, reason)
+	}
+	switch reason {
+	case "global_stream_limit", "connection_stream_limit", "udp_stream_limit", "udp_connection_stream_limit":
+		http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+		return
 	}
 	http.Error(w, "Forbidden", http.StatusForbidden)
 }
@@ -392,7 +388,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		s.rejectConnect(w, "tcp", "target_not_allowed")
 		return
 	}
-	account, ctx, release, rejection := s.authenticateFor("CONNECT", sc, auth[0], target, body.StreamID())
+	account, ctx, release, rejection := s.authenticateFor(r.Context(), "CONNECT", sc, auth[0], target, body.StreamID())
 	if rejection != "" {
 		s.rejectConnect(w, "tcp", rejection)
 		return
@@ -401,9 +397,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 
 	// CONNECT setup also follows request cancellation. Once the tunnel starts,
 	// a QUIC FIN only closes its sending half and must not cancel its other half.
-	dialCtx, stopDial := context.WithTimeout(ctx, 4*time.Second)
+	dialCtx, stopDial := context.WithTimeout(ctx, 8*time.Second)
 	stopRequest := context.AfterFunc(r.Context(), stopDial)
 	up, e := s.dialTarget(dialCtx, ctx, sc, account, "tcp", target)
+	s.recordSetup(dialCtx, e)
 	stopRequest()
 	stopDial()
 	if e != nil {
@@ -459,7 +456,7 @@ func relay(ctx context.Context, stream *http3.Stream, tcp halfCloseConn, downlin
 	sendContext := stream.Context()
 	stopRemoteCancel := context.AfterFunc(sendContext, func() {
 		var streamError *quic.StreamError
-		if errors.As(context.Cause(sendContext), &streamError) && streamError.Remote && streamError.ErrorCode == cancelCode {
+		if errors.As(context.Cause(sendContext), &streamError) && streamError.Remote {
 			abort()
 		}
 	})

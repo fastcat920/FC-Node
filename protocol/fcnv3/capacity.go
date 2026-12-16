@@ -5,20 +5,23 @@ import (
 	"time"
 )
 
-// ConnectionLimits applies per listener, before a CONNECT identifies a user.
+// ConnectionLimits bounds QUIC connections and authenticated streams per listener.
 // Proxies and carrier NAT can aggregate many accounts behind a single IP.
 type ConnectionLimits struct {
-	MaxConnections      int
-	MaxConnectionsPerIP int
-	IdleTimeoutSeconds  int
+	MaxConnections                                      int
+	MaxConnectionsPerIP                                 int
+	IdleTimeoutSeconds                                  int
+	MaxQUICStreams, MaxStreams, MaxStreamsPerConnection int
+	MaxUDPStreams, MaxUDPStreamsPerConnection           int
+	MaxPendingStreams, StreamWaitMillis                 int
 }
 
 func (c ConnectionLimits) WithDefaults() (ConnectionLimits, error) {
 	if c.MaxConnections == 0 {
-		c.MaxConnections = 256
+		c.MaxConnections = 2048
 	}
 	if c.IdleTimeoutSeconds == 0 {
-		c.IdleTimeoutSeconds = 30
+		c.IdleTimeoutSeconds = 60
 	}
 	if c.MaxConnections < 1 || c.MaxConnectionsPerIP < 0 || c.MaxConnectionsPerIP > c.MaxConnections {
 		return c, errors.New("FCNV3 requires MaxConnections > 0 and MaxConnectionsPerIP between 0 and MaxConnections")
@@ -26,11 +29,42 @@ func (c ConnectionLimits) WithDefaults() (ConnectionLimits, error) {
 	if c.IdleTimeoutSeconds < 5 || c.IdleTimeoutSeconds > 600 {
 		return c, errors.New("FCNV3 IdleTimeoutSeconds must be 5 to 600")
 	}
+	if c.MaxQUICStreams == 0 {
+		c.MaxQUICStreams = 256
+	}
+	if c.MaxStreams == 0 {
+		c.MaxStreams = 8192
+	}
+	if c.MaxStreamsPerConnection == 0 {
+		c.MaxStreamsPerConnection = min(128, c.MaxStreams, c.MaxQUICStreams)
+	}
+	if c.MaxUDPStreams == 0 {
+		c.MaxUDPStreams = min(2048, c.MaxStreams)
+	}
+	if c.MaxUDPStreamsPerConnection == 0 {
+		c.MaxUDPStreamsPerConnection = min(64, c.MaxStreamsPerConnection, c.MaxUDPStreams)
+	}
+	if c.MaxPendingStreams == 0 {
+		c.MaxPendingStreams = 256
+	}
+	if c.StreamWaitMillis == 0 {
+		c.StreamWaitMillis = 500
+	}
+	if c.MaxQUICStreams < 1 || c.MaxQUICStreams > 1<<20 || c.MaxStreams < 1 || c.MaxStreamsPerConnection < 1 || c.MaxStreamsPerConnection > min(c.MaxStreams, c.MaxQUICStreams) {
+		return c, errors.New("FCNV3 invalid stream limits: per connection must fit QUIC and instance limits")
+	}
+	if c.MaxUDPStreams < 1 || c.MaxUDPStreams > c.MaxStreams || c.MaxUDPStreamsPerConnection < 1 || c.MaxUDPStreamsPerConnection > min(c.MaxStreamsPerConnection, c.MaxUDPStreams) {
+		return c, errors.New("FCNV3 UDP limits must fit stream limits")
+	}
+	if c.MaxPendingStreams < 1 || c.MaxPendingStreams > 4096 || c.StreamWaitMillis < 1 || c.StreamWaitMillis > 500 {
+		return c, errors.New("FCNV3 requires 1..4096 pending streams and 1..500 ms wait")
+	}
 	return c, nil
 }
 
 // ConnectionStats contains no peer addresses or account identifiers.
 type ConnectionStats struct {
+	StreamStats
 	ConnectionLimits
 	Active, Peak                                       int
 	Accepted, Released, GlobalRejected, SourceRejected uint64

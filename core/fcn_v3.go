@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/fastcat920/FC-Node/internal/nodestats"
 	"net"
 	"net/netip"
+	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -123,13 +125,36 @@ func (v *V2Core) addFCNV3(tag string, info *panel.NodeInfo, limits fcnv3.Connect
 }
 
 func (n *fcnV3Node) reportCapacity(nodeID int) {
-	ticker := time.NewTicker(time.Minute)
+	path := nodestats.Path(os.Getpid(), nodeID)
+	if path != "" {
+		defer os.Remove(path)
+	}
+	ticker := time.NewTicker(5 * time.Second)
+	var logged time.Time
+	var level string
+	var writeFailed bool
 	defer ticker.Stop()
 	var previous fcnv3.ConnectionStats
 	for {
 		stats := n.server.ConnectionStats()
-		if stats != previous {
+		if path != "" {
+			err := nodestats.Write(path, stats)
+			if err != nil && !writeFailed {
+				log.WithError(err).Warn("FCN v3 status snapshot unavailable")
+			}
+			writeFailed = err != nil
+		}
+		current := nodestats.Level(stats)
+		if current != level && current != "正常" {
+			log.WithField("node_id", nodeID).Warn("FCN v3 " + current)
+		}
+		level = current
+		if stats != previous && time.Since(logged) >= time.Minute {
+			logged = time.Now()
 			log.WithFields(log.Fields{"node_id": nodeID, "active": stats.Active, "peak": stats.Peak,
+				"streams": stats.Streams, "max_streams": stats.MaxStreams, "udp_streams": stats.UDPStreams, "peak_streams": stats.PeakStreams, "waiting": stats.Waiting,
+				"stream_accepted": stats.Admitted, "stream_released": stats.Returned, "queued": stats.Queued, "queue_full": stats.QueueFull, "queue_expired": stats.QueueExpired,
+				"auth_failed": stats.AuthFailed, "setup_timeouts": stats.SetupTimeouts, "udp_oversize": stats.Oversize,
 				"max": stats.MaxConnections, "max_per_ip": stats.MaxConnectionsPerIP, "idle_seconds": stats.IdleTimeoutSeconds,
 				"accepted": stats.Accepted, "released": stats.Released, "global_rejected": stats.GlobalRejected, "source_rejected": stats.SourceRejected}).Info("FCN v3 QUIC capacity")
 			previous = stats
@@ -349,24 +374,37 @@ func (n *fcnV3Node) dispatch(v *xcore.Instance, setup, lifetime context.Context,
 	if err := setup.Err(); err != nil {
 		return nil, err
 	}
+	// Interrupt a blocked dispatch on setup expiry without shortening a live tunnel.
+	lifetime, cancelDial := context.WithCancel(lifetime)
+	stopSetup := context.AfterFunc(setup, cancelDial)
 	lifetime, writer := dispatcher.WithUplinkWriter(lifetime)
 	conn, err := xcore.Dial(lifetime, v, target)
+	stopSetup()
 	if err != nil {
+		cancelDial()
 		return nil, err
 	}
 	if setup.Err() != nil || lifetime.Err() != nil || *writer == nil {
+		cancelDial()
 		_ = conn.Close()
 		return nil, fcnv3.ErrRejected
 	}
-	return &fcnV3DispatchConn{Conn: conn, uplink: *writer, udp: target.Network == xn.Network_UDP}, nil
+	return &fcnV3DispatchConn{Conn: conn, cancel: cancelDial, uplink: *writer, udp: target.Network == xn.Network_UDP}, nil
 }
 
 type fcnV3DispatchConn struct {
+	cancel context.CancelFunc
 	net.Conn
 	uplink buf.Writer
 	udp    bool
 }
 
+func (c *fcnV3DispatchConn) Close() error {
+	if c.cancel != nil {
+		c.cancel()
+	}
+	return c.Conn.Close()
+}
 func (c *fcnV3DispatchConn) CloseWrite() error { return common.Close(c.uplink) }
 
 func (c *fcnV3DispatchConn) Write(payload []byte) (int, error) {

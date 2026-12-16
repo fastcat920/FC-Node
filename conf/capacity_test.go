@@ -22,10 +22,10 @@ func TestFCNV3LocalLimits(t *testing.T) {
 	}
 	defaults, _ := cfg.NodeConfigs[0].FCNV3.WithDefaults()
 	custom := cfg.NodeConfigs[1].FCNV3
-	if defaults.MaxConnections != 256 || defaults.MaxConnectionsPerIP != 0 || custom.MaxConnections != 500 || custom.MaxConnectionsPerIP != 40 || custom.IdleTimeoutSeconds != 35 {
+	if defaults.MaxConnections != 2048 || defaults.MaxConnectionsPerIP != 0 || custom.MaxConnections != 500 || custom.MaxConnectionsPerIP != 40 || custom.IdleTimeoutSeconds != 35 {
 		t.Fatalf("unexpected limits: %+v %+v", defaults, custom)
 	}
-	for _, bad := range []string{`{"MaxConnections":-1}`, `{"MaxConnectionsPerIP":-1}`, `{"MaxConnections":1,"MaxConnectionsPerIP":2}`, `{"IdleTimeoutSeconds":-1}`} {
+	for _, bad := range []string{`{"MaxConnections":-1}`, `{"MaxConnectionsPerIP":-1}`, `{"MaxConnections":1,"MaxConnectionsPerIP":2}`, `{"IdleTimeoutSeconds":-1}`, `{"MaxPendingStreams":-1}`, `{"StreamWaitMillis":501}`, `{"MaxQUICStreams":32,"MaxStreamsPerConnection":64}`, `{"MaxStreams":32,"MaxUDPStreams":64}`} {
 		if _, err := load(bad); err == nil {
 			t.Fatalf("accepted %s", bad)
 		}

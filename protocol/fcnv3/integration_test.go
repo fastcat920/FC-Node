@@ -181,6 +181,7 @@ func TestTCPFullCancellationReleasesBlockedStream(t *testing.T) {
 	}
 	rejections := make(chan [2]string, 4)
 	server, config := startTestServer(t, echo, func(cfg *ServerConfig) {
+		cfg.ConnectionLimits = ConnectionLimits{MaxStreamsPerConnection: 16, StreamWaitMillis: 30}
 		cfg.Targets = nil
 		cfg.Dispatch = func(setup, _ context.Context, request DispatchRequest) (net.Conn, error) {
 			switch request.Target {
@@ -219,8 +220,8 @@ func TestTCPFullCancellationReleasesBlockedStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if status := connectStatus(t, ctx, pooled, "echo.example:443", testAccount, testSecret); status != http.StatusForbidden {
-			t.Fatalf("CONNECT at the stream limit = %d, want %d", status, http.StatusForbidden)
+		if status := connectStatus(t, ctx, pooled, "echo.example:443", testAccount, testSecret); status != http.StatusServiceUnavailable {
+			t.Fatalf("CONNECT at the stream limit = %d, want %d", status, http.StatusServiceUnavailable)
 		}
 	}
 	select {

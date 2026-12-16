@@ -21,7 +21,7 @@ func menuSelection(items []Instance, input string, multi bool) ([]Instance, erro
 	if len(items) == 0 {
 		return nil, errors.New("没有已安装节点")
 	}
-	if multi && strings.EqualFold(input, "all") {
+	if multi && (input == "" || strings.EqualFold(input, "all")) {
 		return items, nil
 	}
 	for _, item := range items {
@@ -133,10 +133,10 @@ func (m *Manager) chooseInstances(ctx context.Context, action, label string) err
 	multi := action != "logs" && action != "uninstall"
 	prompt := "输入单个实例序号或完整名称（回车返回）: "
 	if multi {
-		prompt = "输入序号、范围、all 或实例完整名称（如 1,3-5，回车返回）: "
+		prompt = "输入序号、范围或实例完整名称（如 1,3-5，回车选择全部节点，0 返回）: "
 	}
 	answer, err := m.line(prompt)
-	if err != nil || answer == "" {
+	if err != nil || (!multi && answer == "") || (multi && answer == "0") {
 		return err
 	}
 	selected, err := menuSelection(items, answer, multi)

@@ -16,7 +16,7 @@ func TestMenuSelection(t *testing.T) {
 		want  string
 	}{
 		{"1", false, "1"}, {"catnode-native-8.service", false, "1"}, {"fc-node-native-21", true, "4"},
-		{"all", true, "12345"}, {"1,3,5", true, "135"}, {"1-5", true, "12345"}, {"1,3-5", true, "1345"}, {"3， 1 - 4,3", true, "3124"},
+		{"", true, "12345"}, {"  ", true, "12345"}, {"all", true, "12345"}, {"1,3,5", true, "135"}, {"1-5", true, "12345"}, {"1,3-5", true, "1345"}, {"3， 1 - 4,3", true, "3124"},
 	} {
 		got, err := menuSelection(items, tc.input, tc.multi)
 		if err != nil || len(got) != len(tc.want) {
@@ -28,12 +28,12 @@ func TestMenuSelection(t *testing.T) {
 			}
 		}
 	}
-	for _, input := range []string{"", "0", "1,6", "2-1", "1-", "-1", "1,,2", "all,1", "1-100000000000000000000", "1-2-3", "fc-node-native-99"} {
+	for _, input := range []string{"0", "1,6", "2-1", "1-", "-1", "1,,2", "all,1", "1-100000000000000000000", "1-2-3", "fc-node-native-99"} {
 		if got, err := menuSelection(items, input, true); err == nil || got != nil {
 			t.Errorf("accepted partial selection %q: %v", input, got)
 		}
 	}
-	for _, input := range []string{"all", "1-2", "1,3", "1，1"} {
+	for _, input := range []string{"", "all", "1-2", "1,3", "1，1"} {
 		if _, err := menuSelection(items, input, false); err == nil {
 			t.Errorf("allowed batch %q in single mode", input)
 		}

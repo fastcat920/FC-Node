@@ -24,6 +24,7 @@ func TestHTTP3ConnectUDP(t *testing.T) {
 	key := testServerECHKey(t, outerName)
 	server, config := startStrictECHTestServer(t, tcpTarget, outerName, key, func(cfg *ServerConfig) {
 		cfg.UDPTargets = []string{target}
+		cfg.ConnectionLimits = ConnectionLimits{MaxUDPStreamsPerConnection: 8, StreamWaitMillis: 30}
 		cfg.UDPIdleTimeout = 750 * time.Millisecond
 	})
 	config.EnableUDP = true

@@ -33,7 +33,7 @@ func TestForwardedQUICConnections(t *testing.T) {
 		checkEcho(t, dialTestStream(t, ctx, c, target), []byte("shared source"))
 	}
 	stats := waitCapacity(t, server, 20)
-	if stats.MaxConnections != 256 || stats.MaxConnectionsPerIP != 0 || stats.Accepted != 20 || stats.Peak != 20 || server.quicOptions().MaxIdleTimeout != 30*time.Second {
+	if stats.MaxConnections != 2048 || stats.MaxConnectionsPerIP != 0 || stats.Accepted != 20 || stats.Peak != 20 || server.quicOptions().MaxIdleTimeout != 60*time.Second {
 		t.Fatalf("unexpected capacity: %+v", stats)
 	}
 	for _, c := range clients {
