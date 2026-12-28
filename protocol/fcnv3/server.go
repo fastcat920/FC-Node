@@ -31,6 +31,9 @@ type DispatchRequest struct {
 }
 
 type ServerConfig struct {
+	V32Experiment        string            // Empty (off) or A through L. Non-empty opts into v3.1.
+	LongRTTController    ControllerFactory // Used for C through L on stable long paths.
+	EnableV31            bool              // Opt in per listener; legacy CONNECT-UDP always remains supported.
 	ConnectionLimits     ConnectionLimits
 	OnConnectionRejected func(reason string, used int, stats ConnectionStats)
 	TLSConfig            *tls.Config
@@ -42,6 +45,7 @@ type ServerConfig struct {
 	Padding              bool
 	QUICTrace            func(context.Context, bool, quic.ConnectionID) qlogwriter.Trace
 	ConfigureQUIC        func(*quic.Conn)
+	V31Controller        ControllerFactory // Replaces ConfigureQUIC only for v3.1.
 	// Dispatch delegates dialing, egress policy and metering to the host.
 	// TCP must support CloseWrite. UDP must be bound to Target and preserve
 	// datagram boundaries. Close must unblock pending reads and writes.
@@ -56,6 +60,11 @@ type ServerConfig struct {
 }
 
 type Server struct {
+	experiment           string
+	longRTTController    ControllerFactory
+	v31Controller        ControllerFactory
+	enableV31            bool
+	fec                  fecCounters
 	waiters              list.List
 	tls                  *tls.Config
 	echKeys              atomic.Pointer[[]tls.EncryptedClientHelloKey]
@@ -93,6 +102,7 @@ type lease struct {
 
 type serverConnectionKey struct{}
 type serverConnection struct {
+	path        pathMeter
 	active, udp int
 	conn        *quic.Conn
 	binding     []byte
@@ -100,6 +110,9 @@ type serverConnection struct {
 }
 
 func NewServer(cfg ServerConfig) (*Server, error) {
+	if err := useExperiment(&cfg.EnableV31, cfg.V32Experiment, cfg.V31Controller, cfg.LongRTTController); err != nil {
+		return nil, err
+	}
 	if cfg.TLSConfig == nil || len(cfg.TLSConfig.Certificates) == 0 && cfg.TLSConfig.GetCertificate == nil {
 		return nil, errors.New("FCN v3 server certificate required")
 	}
@@ -145,7 +158,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		return nil, limitErr
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{tls: tc, targets: targets, ctx: ctx, cancel: cancel, leases: make(map[*lease]struct{}), onConnectionRejected: cfg.OnConnectionRejected,
+	s := &Server{experiment: cfg.V32Experiment, longRTTController: cfg.LongRTTController, v31Controller: cfg.V31Controller, enableV31: cfg.EnableV31, tls: tc, targets: targets, ctx: ctx, cancel: cancel, leases: make(map[*lease]struct{}), onConnectionRejected: cfg.OnConnectionRejected,
 		capacity: connectionCapacity{stats: ConnectionStats{ConnectionLimits: limits}}, udpTargets: udpTargets, udpIdleTimeout: udpIdle, adaptiveWrites: cfg.AdaptiveWrites, padding: cfg.Padding, quicTrace: cfg.QUICTrace,
 		configureQUIC: cfg.ConfigureQUIC, dispatch: cfg.Dispatch, enableUDP: len(udpTargets) > 0 || cfg.Dispatch != nil && cfg.EnableUDP,
 		onConnectRejected: cfg.OnConnectRejected}
@@ -177,7 +190,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 			if e != nil {
 				return ctx
 			}
-			return context.WithValue(ctx, serverConnectionKey{}, &serverConnection{conn: q, binding: binding})
+			return context.WithValue(ctx, serverConnectionKey{}, &serverConnection{conn: q, binding: binding, path: selectMeter(q, s.enableV31, s.experiment, s.v31Controller, s.longRTTController, &s.fec)})
 		},
 	}
 	return s, nil
@@ -185,6 +198,9 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 
 func (s *Server) quicOptions() *quic.Config {
 	q := quicProfile()
+	if s.enableV31 {
+		useV31Initial(q)
+	}
 	q.HandshakeIdleTimeout = 8 * time.Second
 	q.MaxIncomingStreams = int64(s.capacity.stats.MaxQUICStreams)
 	q.MaxIdleTimeout = time.Duration(s.capacity.stats.IdleTimeoutSeconds) * time.Second
@@ -229,7 +245,7 @@ func (s *Server) Serve(packet net.PacketConn) error {
 			}
 			continue
 		}
-		if s.configureQUIC != nil {
+		if s.configureQUIC != nil && (!s.enableV31 || s.v31Controller == nil) {
 			s.configureQUIC(q)
 		}
 		go func() {

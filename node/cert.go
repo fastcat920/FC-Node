@@ -15,9 +15,9 @@ import (
 	"path/filepath"
 	"time"
 
-	log "github.com/sirupsen/logrus"
 	panel "github.com/fastcat920/FC-Node/api/v2board"
 	"github.com/fastcat920/FC-Node/common/file"
+	log "github.com/sirupsen/logrus"
 )
 
 func (c *Controller) renewCertTask(_ context.Context) error {
@@ -92,7 +92,7 @@ func (c *Controller) requestCert() error {
 }
 
 func isFCNCertificateNode(nodeType string) bool {
-	return nodeType == "fcn-v1" || nodeType == "fcn-v2" || nodeType == "fcn-v3"
+	return nodeType == "fcn-v1" || nodeType == "fcn-v2" || nodeType == "fcn-v3" || nodeType == "fcn-v4"
 }
 
 func reusableFCNAutomaticCertificate(cert *panel.CertInfo, roots *x509.CertPool) bool {

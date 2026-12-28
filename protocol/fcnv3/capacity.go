@@ -8,6 +8,8 @@ import (
 // ConnectionLimits bounds QUIC connections and authenticated streams per listener.
 // Proxies and carrier NAT can aggregate many accounts behind a single IP.
 type ConnectionLimits struct {
+	V32Experiment                                       string
+	EnableV31                                           bool // Optional transport profile for this listener.
 	MaxConnections                                      int
 	MaxConnectionsPerIP                                 int
 	IdleTimeoutSeconds                                  int
@@ -17,6 +19,9 @@ type ConnectionLimits struct {
 }
 
 func (c ConnectionLimits) WithDefaults() (ConnectionLimits, error) {
+	if err := checkExperiment(c.V32Experiment); err != nil {
+		return c, err
+	}
 	if c.MaxConnections == 0 {
 		c.MaxConnections = 2048
 	}

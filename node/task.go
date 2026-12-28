@@ -87,7 +87,7 @@ func (c *Controller) nodeInfoMonitor(ctx context.Context) (err error) {
 		log.WithField("tag", c.tag).Debug("User list no change")
 		return nil
 	}
-	if c.info.Type == "fcn-v3" {
+	if c.info.IsFCNQUIC() {
 		if err := c.replaceFCNV3Users(newU); err != nil {
 			c.apiClient.InvalidateUserListETag()
 			log.WithField("tag", c.tag).WithError(err).Error("Replace FCN v3 users failed")

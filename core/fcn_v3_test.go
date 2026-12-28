@@ -22,6 +22,7 @@ import (
 	panel "github.com/fastcat920/FC-Node/api/v2board"
 	"github.com/fastcat920/FC-Node/conf"
 	"github.com/fastcat920/FC-Node/limiter"
+	"github.com/fastcat920/fcn"
 	"github.com/fastcat920/fcnv3"
 	"github.com/xtls/xray-core/features/dns"
 	"github.com/xtls/xray-core/transport/pipe"
@@ -116,6 +117,20 @@ func (fcnV3TestDNS) LookupIP(domain string, _ dns.IPOption) ([]net.IP, uint32, e
 }
 
 func TestFCNV3PanelDispatchTrafficAndRevocation(t *testing.T) {
+	if fcnv3.SupportsV4() {
+		t.Run("v4", func(t *testing.T) { checkFCNV3PanelDispatch(t, false, "v4") })
+	}
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("v31-%v", enabled), func(t *testing.T) {
+			checkFCNV3PanelDispatch(t, enabled, "")
+		})
+	}
+	for _, exp := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"} {
+		t.Run("v32-"+exp, func(t *testing.T) { checkFCNV3PanelDispatch(t, false, exp) })
+	}
+}
+
+func checkFCNV3PanelDispatch(t *testing.T, enabled bool, experiment string) {
 	tcpOrigin, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -191,7 +206,13 @@ func TestFCNV3PanelDispatchTrafficAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer v.Close()
-	if err := v.AddNode(tag, info); err != nil {
+	limits := fcnv3.ConnectionLimits{EnableV31: enabled, V32Experiment: experiment}
+	if experiment == "v4" {
+		info.Type = "fcn-v4"
+		limits.V32Experiment = ""
+		experiment = fcnv3.ExperimentL
+	}
+	if err := v.AddNodeWithLimits(tag, info, limits); err != nil {
 		t.Fatal(err)
 	}
 	n := v.fcnV3Node(tag)
@@ -205,7 +226,8 @@ func TestFCNV3PanelDispatchTrafficAndRevocation(t *testing.T) {
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(root)
-	clientConfig := fcnv3.Config{Endpoint: n.socket.LocalAddr().String(), ServerName: "entry.example", Roots: pool,
+	clientConfig := fcnv3.Config{EnableV31: enabled, V32Experiment: experiment, LongRTTController: fcn.LongRTTBBR(fcnv3.UsesFastUDP(experiment)), ConfigureQUIC: fcn.ApplyQUICBBR, V31Controller: fcn.NewQUICBBR,
+		Endpoint: n.socket.LocalAddr().String(), ServerName: "entry.example", Roots: pool,
 		Account: credential.ID, Secret: credential.Secret, EnableUDP: true, AllowDomainTargets: true}
 	client, err := fcnv3.NewClient(clientConfig)
 	if err != nil {
@@ -249,6 +271,20 @@ func TestFCNV3PanelDispatchTrafficAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer udp.Close()
+	if udp.DualRepair() != (experiment == "B" || experiment == "C" || experiment == "D" || experiment == "E" || experiment == "F" || experiment == "G" || experiment == "H" || experiment == "I" || experiment == "J" || experiment == "K" || experiment == "L") {
+		t.Fatal("wrong dual negotiation")
+	}
+	var history uint64
+	if fcnv3.UsesFastUDP(experiment) {
+		history = 1
+	}
+	if got := client.FECStats().HistoryNegotiated; got != history {
+		t.Fatalf("unexpected history negotiation count %d for %q", got, experiment)
+	}
+	enabled = enabled || experiment != ""
+	if udp.V31() != enabled {
+		t.Fatalf("negotiated v3.1 = %v, want %v", udp.V31(), enabled)
+	}
 	for _, payload := range [][]byte{bytes.Repeat([]byte{'a'}, 12), bytes.Repeat([]byte{'b'}, fcnv3.MaxUDPPayload)} {
 		if err := udp.SendDatagram(payload); err != nil {
 			t.Fatal(err)

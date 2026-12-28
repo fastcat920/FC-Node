@@ -167,7 +167,7 @@ func (c *Client) GetNodeInfo(ctx context.Context) (node *NodeInfo, err error) {
 		return nil, fmt.Errorf("decode node params error: %s", err)
 	}
 	switch cm.Protocol {
-	case "fcn-v3":
+	case "fcn-v3", "fcn-v4":
 		if cm.Tls != Tls {
 			return nil, fmt.Errorf("FCN v3 requires TLS")
 		}
@@ -285,3 +285,8 @@ func (t TlsSettings) PrimaryServerName() string {
 }
 
 func (c *Client) ConfigHash() string { return c.responseBodyHash }
+
+// IsFCNQUIC keeps both generations on the authenticated FCN dispatch path.
+func (n *NodeInfo) IsFCNQUIC() bool {
+	return n.Type == "fcn-v3" || n.Type == "fcn-v4"
+}

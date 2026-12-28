@@ -16,7 +16,6 @@ import (
 	http "github.com/metacubex/http"
 	"github.com/metacubex/quic-go"
 	"github.com/metacubex/quic-go/http3"
-	"github.com/metacubex/quic-go/quicvarint"
 )
 
 const (
@@ -156,6 +155,10 @@ func (c *Client) DialUDP(ctx context.Context, target string) (*UDPAssociation, e
 	association := &UDPAssociation{stream: stream}
 	stop := context.AfterFunc(setup, func() { association.Close() })
 	req := udpRequest(c.cfg.Endpoint, target)
+	if c.cfg.EnableV31 {
+		setRepairHeaders(req.Header, c.cfg.V32Experiment, allowsDual(c.cfg.V32Experiment))
+		s.path.offerRamp(c.cfg.V32Experiment, req.Header)
+	}
 	req.Header.Set(authHeader, authValueFor(udpAuthKind, c.key, s.binding, c.cfg.Account, target, stream.StreamID()))
 	err = stream.SendRequestHeader(req)
 	if err == nil {
@@ -167,6 +170,13 @@ func (c *Client) DialUDP(ctx context.Context, target string) (*UDPAssociation, e
 				err = fmt.Errorf("%w (HTTP %d)", ErrRejected, response.StatusCode)
 			case response.StatusCode >= 204 && response.StatusCode <= 206, !validUDPCapsuleHeaders(response.Header):
 				err = ErrUDPUnavailable
+			case c.cfg.EnableV31 && supportsV31(response.Header):
+				profile, dual := repairProfile(c.cfg.V32Experiment, response.Header)
+				association.fec = newDatagramFEC(s.path, &c.fec, profile, dual)
+				s.path.negotiateTrain(profile, req.Header, response.Header, false, association.fec)
+				s.path.followGroups(association.fec, stream.StreamID())
+			case c.cfg.EnableV31:
+				c.fec.legacy.Add(1)
 			}
 		}
 	}
@@ -178,6 +188,10 @@ func (c *Client) DialUDP(ctx context.Context, target string) (*UDPAssociation, e
 		association.Close()
 		return nil, err
 	}
+	if UsesFastUDP(c.cfg.V32Experiment) {
+		s.path.markDatagramPath(true)
+		association.ahead = association.fec.replyBurstReader(stream.Context(), stream)
+	}
 	go func() {
 		watchUDPCapsules(stream)
 		association.Close()
@@ -188,6 +202,8 @@ func (c *Client) DialUDP(ctx context.Context, target string) (*UDPAssociation, e
 // UDPAssociation carries individual UDP payloads on an HTTP/3 request stream
 // using QUIC DATAGRAM frames.
 type UDPAssociation struct {
+	ahead     *burstReader
+	fec       *datagramFEC
 	stream    *http3.RequestStream
 	closeOnce sync.Once
 }
@@ -197,21 +213,29 @@ func (a *UDPAssociation) SendDatagram(payload []byte) error {
 	if a.stream.Context().Err() != nil {
 		return net.ErrClosed
 	}
-	return sendUDPPayload(a.stream, payload)
+	return a.fec.send(a.stream, payload)
 }
 
 // ReceiveDatagram returns one UDP payload or an error when ctx or the
 // association ends. Use one receiver at a time.
 func (a *UDPAssociation) ReceiveDatagram(ctx context.Context) ([]byte, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	streamCtx := a.stream.Context()
-	stop := context.AfterFunc(streamCtx, cancel)
-	defer stop()
 	if streamCtx.Err() != nil {
 		return nil, net.ErrClosed
 	}
-	payload, err := receiveUDPPayload(ctx, a.stream, nil)
+	var src datagramReceiver = a.stream
+	if a.ahead != nil {
+		src = a.ahead
+	}
+	// Once the worker is running it already watches both contexts.
+	if a.ahead == nil || a.ahead.packets == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(streamCtx, cancel)
+		defer stop()
+	}
+	payload, err := a.fec.receive(ctx, src, nil)
 	if streamCtx.Err() != nil {
 		return nil, net.ErrClosed
 	}
@@ -233,27 +257,6 @@ func sendUDPPayload(stream interface{ SendDatagram([]byte) error }, payload []by
 	var wire [1 + MaxUDPPayload]byte // RFC 9298 Context ID 0, then the UDP payload.
 	copy(wire[1:], payload)
 	return stream.SendDatagram(wire[:1+len(payload)])
-}
-
-func receiveUDPPayload(ctx context.Context, stream interface {
-	ReceiveDatagram(context.Context) ([]byte, error)
-}, oversize func()) ([]byte, error) {
-	for ctx.Err() == nil {
-		wire, err := stream.ReceiveDatagram(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if id, n, err := quicvarint.Parse(wire); err == nil && id == 0 {
-			if len(wire)-n > MaxUDPPayload {
-				if oversize != nil {
-					oversize()
-				}
-				continue
-			}
-			return wire[n:], nil
-		}
-	}
-	return nil, ctx.Err()
 }
 
 // Watch for FIN, reset, and capsules. Unknown capsules are discarded per RFC
@@ -324,16 +327,29 @@ func (s *Server) handleUDP(w http.ResponseWriter, r *http.Request) {
 	if err := controller.SetWriteDeadline(deadline); err != nil {
 		return
 	}
+	var fec *datagramFEC
+	if UsesFastUDP(s.experiment) {
+		sc.path.markDatagramPath(false)
+	}
+	if s.enableV31 && supportsV31(r.Header) {
+		profile, dual := repairProfile(s.experiment, r.Header)
+		setRepairHeaders(w.Header(), profile, dual)
+		fec = newDatagramFEC(sc.path, &s.fec, profile, dual)
+		sc.path.negotiateTrain(profile, r.Header, w.Header(), true, fec)
+		sc.path.followGroups(fec, body.StreamID())
+	} else if s.enableV31 {
+		s.fec.legacy.Add(1)
+	}
 	w.Header().Set(http3.CapsuleProtocolHeader, "?1")
 	w.WriteHeader(http.StatusOK)
 	if err := controller.Flush(); err != nil {
 		return
 	}
 	stream := writer.HTTPStream()
-	s.relayUDP(ctx, stream, up, s.udpIdleTimeout)
+	s.relayUDP(ctx, stream, up, s.udpIdleTimeout, fec)
 }
 
-func (s *Server) relayUDP(ctx context.Context, stream *http3.Stream, udp net.Conn, idle time.Duration) {
+func (s *Server) relayUDP(ctx context.Context, stream *http3.Stream, udp net.Conn, idle time.Duration, fec *datagramFEC) {
 	ctx, cancel := context.WithCancel(ctx)
 	abort := func() {
 		cancel()
@@ -351,6 +367,10 @@ func (s *Server) relayUDP(ctx context.Context, stream *http3.Stream, udp net.Con
 		lastActivity = time.Now()
 		activityMu.Unlock()
 	}
+	inputP, sinkP, releaseP := fec.batchUpstream(udp)
+	if releaseP != nil {
+		defer releaseP()
+	}
 	var relays sync.WaitGroup
 	relays.Go(func() {
 		defer cancel()
@@ -358,8 +378,16 @@ func (s *Server) relayUDP(ctx context.Context, stream *http3.Stream, udp net.Con
 	})
 	relays.Go(func() {
 		defer cancel()
+		var src datagramReceiver = stream
+		if ahead := fec.burstReader(ctx, stream); ahead != nil {
+			src = ahead
+			if drain, ok := any(stream).(readyFrames); ok && sinkP != nil {
+				fec.forwardBatches(ctx, ahead, drain, sinkP, touch, s.recordOversize)
+				return
+			}
+		}
 		for {
-			payload, err := receiveUDPPayload(ctx, stream, s.recordOversize)
+			payload, err := fec.receive(ctx, src, s.recordOversize)
 			if err != nil || ctx.Err() != nil {
 				return
 			}
@@ -371,9 +399,14 @@ func (s *Server) relayUDP(ctx context.Context, stream *http3.Stream, udp net.Con
 	})
 	relays.Go(func() {
 		defer cancel()
+		if fec != nil && fec.adaptive {
+			fec.relayAdaptive(ctx, cancel, &relays, inputP, stream, touch, s.recordOversize)
+			return
+		}
 		var packet [1 + MaxUDPPayload]byte
+		input := fec.replies(ctx, &relays, udp)
 		for ctx.Err() == nil {
-			n, err := udp.Read(packet[:])
+			n, err := input.Read(packet[:])
 			if err != nil || ctx.Err() != nil {
 				return
 			}
@@ -381,7 +414,7 @@ func (s *Server) relayUDP(ctx context.Context, stream *http3.Stream, udp net.Con
 				s.recordOversize()
 				continue
 			}
-			if err := sendUDPPayload(stream, packet[:n]); err != nil {
+			if err := fec.send(stream, packet[:n]); err != nil {
 				if _, tooLarge := errors.AsType[*quic.DatagramTooLargeError](err); tooLarge {
 					s.recordOversize()
 					continue

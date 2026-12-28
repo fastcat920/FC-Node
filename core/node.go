@@ -12,7 +12,7 @@ func (v *V2Core) AddNode(tag string, info *panel.NodeInfo) error {
 }
 
 func (v *V2Core) AddNodeWithLimits(tag string, info *panel.NodeInfo, limits fcnv3.ConnectionLimits) error {
-	if info.Type == "fcn-v3" {
+	if info.IsFCNQUIC() {
 		return v.addFCNV3(tag, info, limits)
 	}
 	if isFCN(info.Type) {
@@ -41,7 +41,7 @@ func (v *V2Core) DelNode(tag string) error {
 }
 
 func ValidateInbound(info *panel.NodeInfo) error {
-	if info.Type == "fcn-v3" {
+	if info.IsFCNQUIC() {
 		_, err := fcnV3Certificate(info.Common.CertInfo)
 		return err
 	}

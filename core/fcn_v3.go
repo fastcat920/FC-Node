@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/fastcat920/FC-Node/internal/nodestats"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -34,6 +35,7 @@ type fcnV3Account struct {
 }
 
 type fcnV3Node struct {
+	protocol string
 	tag      string
 	server   *fcnv3.Server
 	socket   net.PacketConn
@@ -68,6 +70,15 @@ func fcnV3Certificate(ci *panel.CertInfo) (*tls.Config, error) {
 }
 
 func (v *V2Core) addFCNV3(tag string, info *panel.NodeInfo, limits fcnv3.ConnectionLimits) error {
+	if info.Type == "fcn-v4" {
+		if limits.V32Experiment != "" || limits.EnableV31 {
+			return errors.New("FCN v4 cannot override the selected profile with experimental options")
+		}
+		if !fcnv3.SupportsV4() {
+			return errors.New("FCN v4 requires a queue-enabled node")
+		}
+		limits.V32Experiment = fcnv3.ExperimentL
+	}
 	if info.Security != panel.Tls || info.Common == nil {
 		return errors.New("FCN v3 requires TLS")
 	}
@@ -79,13 +90,15 @@ func (v *V2Core) addFCNV3(tag string, info *panel.NodeInfo, limits fcnv3.Connect
 	if !ok {
 		return errors.New("FCN v3 requires the Xray DNS feature")
 	}
-	n := &fcnV3Node{tag: tag, done: make(chan struct{}), dns: dnsClient, dnsSlots: make(chan struct{}, 32)}
+	n := &fcnV3Node{protocol: info.Type, tag: tag, done: make(chan struct{}), dns: dnsClient, dnsSlots: make(chan struct{}, 32)}
 	n.server, err = fcnv3.NewServer(fcnv3.ServerConfig{
+		V32Experiment: limits.V32Experiment, LongRTTController: fcn.LongRTTBBR(fcnv3.UsesFastUDP(limits.V32Experiment)),
+		EnableV31:        limits.EnableV31,
 		ConnectionLimits: limits,
 		OnConnectionRejected: func(reason string, used int, stats fcnv3.ConnectionStats) {
 			log.WithFields(log.Fields{"node_id": info.Id, "reason": reason, "used": used, "active": stats.Active, "max": stats.MaxConnections, "max_per_ip": stats.MaxConnectionsPerIP}).Warn("FCN v3 QUIC connection rejected")
 		},
-		TLSConfig: tlsConfig, EnableUDP: true, ConfigureQUIC: fcn.ApplyQUICBBR,
+		TLSConfig: tlsConfig, EnableUDP: true, ConfigureQUIC: fcn.ApplyQUICBBR, V31Controller: fcn.NewQUICBBR,
 		OnConnectRejected: func(network, reason string) {
 			log.WithFields(log.Fields{"tag": tag, "network": network, "reason": reason}).
 				Warn("FCN v3 CONNECT rejected")
@@ -135,6 +148,11 @@ func (n *fcnV3Node) reportCapacity(nodeID int) {
 	var writeFailed bool
 	defer ticker.Stop()
 	var previous fcnv3.ConnectionStats
+	var previousCandidates, previousExits, previousProbes, previousDeferrals, previousRecovery uint64
+	var lastGuard time.Time
+	var previousFEC fcnv3.FECStats
+	var lastFEC, lastPacing time.Time
+	var previousPacing [4]uint64
 	for {
 		stats := n.server.ConnectionStats()
 		if path != "" {
@@ -149,6 +167,44 @@ func (n *fcnV3Node) reportCapacity(nodeID int) {
 			log.WithField("node_id", nodeID).Warn("FCN v3 " + current)
 		}
 		level = current
+		fec := n.server.FECStats()
+		// H can have recovery cycles on a stream-only connection. Report
+		// them independently of UDP negotiation and avoid per-packet logs.
+		pacing := [4]uint64{fec.SendStalls, fec.SendStallUS, fec.BacklogRounds, fec.RecoveryCycles}
+		if pacing != previousPacing && time.Since(lastPacing) >= time.Minute {
+			log.WithFields(log.Fields{"node_id": nodeID,
+				"send_stalls": fec.SendStalls, "send_stall_us": fec.SendStallUS,
+				"backlog_rounds": fec.BacklogRounds, "recovery_cycles": fec.RecoveryCycles,
+			}).Info("FCN v3.2 pacing")
+			previousPacing = pacing
+			lastPacing = time.Now()
+		}
+		fec.SendStalls, fec.SendStallUS, fec.BacklogRounds, fec.RecoveryCycles = 0, 0, 0, 0
+		if (previousCandidates != fec.QueueCandidates || previousExits != fec.QueueExits || previousProbes != fec.SteadyProbes || previousDeferrals != fec.ProbeDeferrals || previousRecovery != fec.RecoveryProbes) && time.Since(lastGuard) >= time.Minute {
+			log.WithFields(log.Fields{"node_id": nodeID, "long_rtt_paths": fec.LongPaths,
+				"queue_candidates": fec.QueueCandidates, "queue_exits": fec.QueueExits,
+				"steady_probes": fec.SteadyProbes, "probe_deferrals": fec.ProbeDeferrals, "recovery_probes": fec.RecoveryProbes}).Info("FCN v3.2 stream control")
+			previousCandidates, previousExits, previousProbes = fec.QueueCandidates, fec.QueueExits, fec.SteadyProbes
+			previousDeferrals, previousRecovery = fec.ProbeDeferrals, fec.RecoveryProbes
+			lastGuard = time.Now()
+		}
+		if time.Since(lastFEC) >= time.Minute {
+			fec.QueueCandidates, fec.QueueExits, fec.SteadyProbes, fec.ProbeDeferrals, fec.RecoveryProbes = 0, 0, 0, 0, 0 // Reported separately for stream-only connections.
+			if fec.Negotiated > 0 && fec != previousFEC {
+				log.WithFields(log.Fields{"node_id": nodeID, "negotiated": fec.Negotiated, "legacy": fec.Legacy, "protected": fec.Protected,
+					"cold_starts": fec.ColdStarts, "reply_released": fec.ReplyReleased, "reply_expired": fec.ReplyExpired, "reply_evicted": fec.ReplyEvicted, "reply_max_wait_us": fec.ReplyMaxWaitUS,
+					"reply_queues": fec.ReplyQueues, "dense_reply_queues": fec.DenseReplyQueues, "reply_waits": fec.ReplyWaits,
+					"ramp_negotiated": fec.RampNegotiated, "ramp_accelerations": fec.RampAccelerations, "ramp_limits": fec.RampLimits, "ramp_assists": fec.RampAssists,
+					"queue_negotiated": fec.QueueNegotiated, "receive_handoffs": fec.ReceiveHandoffs, "reply_deferrals": fec.ReplyDeferrals,
+					"group_hints": fec.GroupHints, "hint_overruns": fec.HintOverruns, "repair_deferrals": fec.RepairDeferrals,
+					"launch_rounds": fec.LaunchRounds, "timed_recalls": fec.TimedRecalls, "timed_shards": fec.TimedShards,
+					"burst_reservations": fec.BurstReservations, "burst_readers": fec.BurstReaders, "burst_waits": fec.BurstWaits,
+					"interleaved": fec.Interleaved, "repair_sent": fec.RepairSent, "repair_skipped": fec.RepairSkipped,
+					"dual_negotiated": fec.DualNegotiated, "second_sent": fec.SecondSent, "two_recovered_groups": fec.TwoRecovered,
+					"extra_bytes": fec.ExtraBytes, "recovered": fec.Recovered, "duplicates": fec.Duplicates, "invalid": fec.Invalid}).Info("FCN v3 UDP recovery")
+				previousFEC, lastFEC = fec, time.Now()
+			}
+		}
 		if stats != previous && time.Since(logged) >= time.Minute {
 			logged = time.Now()
 			log.WithFields(log.Fields{"node_id": nodeID, "active": stats.Active, "peak": stats.Peak,
@@ -347,7 +403,7 @@ func (n *fcnV3Node) dispatch(v *xcore.Instance, setup, lifetime context.Context,
 		return nil, fcnv3.ErrRejected
 	}
 	lifetime = session.ContextWithInbound(lifetime, &session.Inbound{
-		Tag: n.tag, Name: "fcn-v3", Source: source,
+		Tag: n.tag, Name: n.protocol, Source: source,
 		User: &protocol.MemoryUser{Email: format.UserTag(n.tag, request.Account)},
 	})
 	if target.Address.Family().IsDomain() {
@@ -420,4 +476,23 @@ func (c *fcnV3DispatchConn) Write(payload []byte) (int, error) {
 		return 0, err
 	}
 	return len(payload), nil
+}
+
+// WriteFCNBatch preserves Xray routing and one buffer per datagram.
+func (c *fcnV3DispatchConn) WriteFCNBatch(packets [][]byte) error {
+	if !c.udp {
+		return io.ErrShortWrite
+	}
+	for _, p := range packets {
+		if len(p) > fcnv3.MaxUDPPayload {
+			return fcnv3.ErrUDPPayloadTooLarge
+		}
+	}
+	mb := make(buf.MultiBuffer, 0, len(packets))
+	for _, p := range packets {
+		b := buf.New()
+		_, _ = b.Write(p)
+		mb = append(mb, b)
+	}
+	return c.uplink.WriteMultiBuffer(mb)
 }

@@ -19,16 +19,20 @@ import (
 )
 
 type Config struct {
-	Endpoint   string
-	ServerName string
-	Account    string
-	Secret     string
-	Roots      *x509.CertPool
+	V32Experiment     string            // Empty (off) or A through L. Non-empty opts into v3.1.
+	LongRTTController ControllerFactory // Used for C through L on stable long paths.
+	Endpoint          string
+	ServerName        string
+	Account           string
+	Secret            string
+	Roots             *x509.CertPool
 	// EntryDNS enables strict ECH. Only encrypted DNS answers supply dial addresses.
 	EntryDNS           EntryDNSResolver
 	EnableUDP          bool
+	EnableV31          bool // Opt in to smaller initial packets and negotiated UDP repair.
 	AllowDomainTargets bool
 	ConfigureQUIC      func(*quic.Conn)
+	V31Controller      ControllerFactory // Replaces ConfigureQUIC only for v3.1.
 	// OpenPacket allows a VPN to protect and bind the socket before dialing.
 	OpenPacket func(context.Context, string) (net.PacketConn, net.Addr, error)
 	// WrapPacketConn optionally wraps a new UDP socket before QUIC uses it.
@@ -37,12 +41,14 @@ type Config struct {
 }
 
 type session struct {
+	path    pathMeter
 	quic    *quic.Conn
 	http    *http3.ClientConn
 	binding []byte
 }
 
 type Client struct {
+	fec          fecCounters
 	cfg          Config
 	key          [32]byte
 	ctx          context.Context
@@ -62,6 +68,9 @@ type connectionAttempt struct {
 }
 
 func NewClient(cfg Config) (*Client, error) {
+	if err := useExperiment(&cfg.EnableV31, cfg.V32Experiment, cfg.V31Controller, cfg.LongRTTController); err != nil {
+		return nil, err
+	}
 	if cfg.OpenPacket != nil && cfg.WrapPacketConn != nil {
 		return nil, errors.New("FCN v3 requires a single UDP socket provider")
 	}
@@ -106,6 +115,9 @@ func quicProfile() *quic.Config {
 
 func (c *Client) quicOptions() *quic.Config {
 	q := quicProfile()
+	if c.cfg.EnableV31 {
+		useV31Initial(q)
+	}
 	q.EnableDatagrams = c.cfg.EnableUDP
 	return q
 }
@@ -165,11 +177,12 @@ func (c *Client) connect(ctx context.Context, refreshEntry bool) (*session, erro
 		q.CloseWithError(0, "")
 		return nil, e
 	}
-	if c.cfg.ConfigureQUIC != nil {
+	path := selectMeter(q, c.cfg.EnableV31, c.cfg.V32Experiment, c.cfg.V31Controller, c.cfg.LongRTTController, &c.fec)
+	if path.cc == nil && c.cfg.ConfigureQUIC != nil {
 		c.cfg.ConfigureQUIC(q)
 	}
 	h := (&http3.Transport{DisableCompression: true, MaxResponseHeaderBytes: 8192, EnableDatagrams: c.cfg.EnableUDP}).NewClientConn(q)
-	return &session{quic: q, http: h, binding: binding}, nil
+	return &session{path: path, quic: q, http: h, binding: binding}, nil
 }
 
 // Warm establishes the same pooled QUIC connection that Dial will use.

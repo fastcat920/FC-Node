@@ -239,7 +239,7 @@ jobs:
           name=fc-node-linux-${GOARCH}
           mkdir -p "dist/$name"
           version="${RELEASE_TAG:-development}"
-          go build -trimpath -ldflags "-s -w -X github.com/fastcat920/FC-Node/cmd.version=$version" -o "dist/$name/fc-node" .
+          python3 -B protocol/fcnv3/tools/build_queue.py build -trimpath -ldflags "-s -w -X github.com/fastcat920/FC-Node/cmd.version=$version" -o "dist/$name/fc-node" .
           cp deploy/native-install.sh LICENSE "dist/$name/"
           mkdir -p "dist/$name/site"
           cp deploy/website/index.html "dist/$name/site/"

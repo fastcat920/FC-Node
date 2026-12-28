@@ -4,6 +4,7 @@ package congestion
 
 import (
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/metacubex/quic-go"
@@ -96,6 +97,14 @@ const (
 	ProfileConservative Profile = "conservative"
 	ProfileStandard     Profile = "standard"
 	ProfileAggressive   Profile = "aggressive"
+	// Selected only for an explicitly enabled stable long-RTT connection.
+	ProfileSustained Profile = "sustained"
+)
+
+// A QUIC connection always keeps the same side of CONNECT-UDP.
+const (
+	datagramRelay uint32 = iota + 1
+	datagramInitiator
 )
 
 type profileConfig struct {
@@ -242,6 +251,15 @@ type bbrSender struct {
 	exitProbeRttAt monotime.Time
 	// Indicates whether a round-trip has passed since PROBE_RTT became active.
 	probeRttRoundPassed bool
+	probeWindow         congestion.ByteCount
+	// A nonzero value also means startup has seen a loss signal.
+	resumeSustainedAt roundTripCount
+	guard             *startupGuard // E and later, installed before QUIC starts sending
+	datagramRole      atomic.Uint32
+	datagramRate      atomic.Int64
+	datagramRounds    uint8
+	startupSized      bool
+	firstRTT          func(minimum, smoothed, deviation time.Duration) bool
 
 	// Indicates whether the most recent bandwidth sample was marked as
 	// app-limited.
@@ -417,13 +435,35 @@ func (b *bbrSender) OnPacketSent(
 	bytes congestion.ByteCount,
 	isRetransmittable bool,
 ) {
+	// No old wait, saved pacing allowance or half-cycle belongs to
+	// the next flight. Do this before debiting the first new packet.
+	if bytesInFlight == 0 && b.guard != nil && b.guard.adaptive != nil {
+		if h := b.guard.adaptive.queue; h != nil {
+			h.endFlight(b)
+		}
+		if k := b.datagramRamp(); k != nil {
+			k.endFlight()
+		}
+	}
 	b.pacer.SentPacket(sentTime, bytes)
 
 	b.lastSentPacket = packetNumber
 	b.bytesInFlight = bytesInFlight
+	if b.profile == ProfileSustained && b.mode == bbrModeStartup {
+		if !b.startupSized {
+			b.sizeDatagramFlight()
+		} else if b.roundTripCount <= 4 {
+			if k := b.datagramRamp(); k != nil {
+				k.sizeLateRelay(b, sentTime)
+			}
+		}
+	}
 
 	if bytesInFlight == 0 {
 		b.exitingQuiescence = true
+		if b.guard != nil {
+			b.guard.limited = false
+		}
 	}
 
 	b.sampler.OnPacketSent(sentTime, packetNumber, bytes, bytesInFlight, isRetransmittable)
@@ -502,16 +542,14 @@ func (b *bbrSender) OnCongestionEvent(number congestion.PacketNumber, lostBytes,
 }
 
 func (b *bbrSender) OnCongestionEventEx(priorInFlight congestion.ByteCount, eventTime monotime.Time, ackedPackets []congestion.AckedPacketInfo, lostPackets []congestion.LostPacketInfo) {
+	if b.firstRTT != nil {
+		b.resolveFirstRTT(len(ackedPackets) > 0, len(lostPackets) > 0)
+	}
 	totalBytesAckedBefore := b.sampler.TotalBytesAcked()
 	totalBytesLostBefore := b.sampler.TotalBytesLost()
 
 	var isRoundStart, minRttExpired bool
 	var excessAcked, bytesLost congestion.ByteCount
-
-	// The send state of the largest packet in acked_packets, unless it is
-	// empty. If acked_packets is empty, it's the send state of the largest
-	// packet in lost_packets.
-	var lastPacketSendState sendTimeState
 
 	b.maybeAppLimited(priorInFlight)
 
@@ -527,6 +565,9 @@ func (b *bbrSender) OnCongestionEventEx(priorInFlight congestion.ByteCount, even
 	if len(ackedPackets) != 0 {
 		lastAckedPacket := ackedPackets[len(ackedPackets)-1].PacketNumber
 		isRoundStart = b.updateRoundTripCounter(lastAckedPacket)
+		if isRoundStart && b.profile == ProfileSustained && b.roundTripCount > 2 && b.datagramRole.Load() != 0 {
+			b.observeDatagramRound()
+		}
 		b.updateRecoveryState(lastAckedPacket, len(lostPackets) != 0, isRoundStart)
 	}
 
@@ -546,17 +587,19 @@ func (b *bbrSender) OnCongestionEventEx(priorInFlight congestion.ByteCount, even
 		}
 	}
 
-	if sample.sampleRtt != infRTT {
-		minRttExpired = b.maybeUpdateMinRtt(eventTime, sample.sampleRtt)
-	}
 	bytesLost = b.sampler.TotalBytesLost() - totalBytesLostBefore
+	if sample.sampleRtt != infRTT {
+		minRttExpired = b.maybeUpdateMinRtt(eventTime, sample.sampleRtt, bytesLost)
+	}
 
 	excessAcked = sample.extraAcked
-	lastPacketSendState = sample.lastPacketSendState
 
 	if len(lostPackets) != 0 {
 		b.numLossEventsInRound++
 		b.bytesLostInRound += bytesLost
+		if b.profile == ProfileSustained {
+			b.resumeSustainedAt = b.roundTripCount + 4
+		}
 	}
 
 	// Handle logic specific to PROBE_BW mode.
@@ -565,13 +608,28 @@ func (b *bbrSender) OnCongestionEventEx(priorInFlight congestion.ByteCount, even
 	}
 
 	// Handle logic specific to STARTUP and DRAIN modes.
+	if b.guard != nil && b.guard.review.rate != 0 {
+		b.guard.review.observe(b, eventTime, isRoundStart, minRttExpired)
+	}
 	if isRoundStart && !b.isAtFullBandwidth {
-		b.checkIfFullBandwidthReached(&lastPacketSendState)
+		b.checkIfFullBandwidthReached(eventTime, minRttExpired, &sample)
 	}
 
+	if b.guard != nil {
+		if b.mode == bbrModeStartup && !b.isAtFullBandwidth &&
+			b.guard.observe(b, isRoundStart, minRttExpired, &sample) {
+			b.isAtFullBandwidth = true
+		}
+	} else if b.sustainedStartupQueue() {
+		// D's original per-ACK rule, kept separate for comparisons.
+		b.isAtFullBandwidth = true
+	}
 	b.maybeExitStartupOrDrain(eventTime)
 
 	// Handle logic specific to PROBE_RTT.
+	// The RTT probe check consumes exitingQuiescence. Preserve it
+	// for H so the first feedback cannot assist a resumed flight.
+	resumed := b.exitingQuiescence
 	b.maybeEnterOrExitProbeRtt(eventTime, isRoundStart, minRttExpired)
 
 	// Calculate number of packets acked and lost.
@@ -580,8 +638,29 @@ func (b *bbrSender) OnCongestionEventEx(priorInFlight congestion.ByteCount, even
 	// After the model is updated, recalculate the pacing rate and congestion
 	// window.
 	b.calculatePacingRate(bytesLost)
-	b.calculateCongestionWindow(bytesAcked, excessAcked)
+	b.prepareSteadyProbe(eventTime)
+	if b.guard != nil && b.guard.adaptive != nil {
+		b.paceRecovery(eventTime)
+		if h := b.guard.adaptive.queue; h != nil && !resumed {
+			if isRoundStart {
+				h.finishRound(b)
+			}
+			h.update(b, eventTime)
+		}
+	}
+	// K may earn bounded extra STARTUP growth. Never report additional
+	// bytes delivered to the sampler, recovery or pacing budget.
+	growth := bytesAcked
+	if !resumed && len(lostPackets) == 0 && b.roundTripCount <= 6 && bytesAcked > 0 {
+		if k := b.datagramRamp(); k != nil {
+			growth += k.extraGrowth(b, bytesAcked, eventTime)
+		}
+	}
+	b.calculateCongestionWindow(growth, excessAcked)
 	b.calculateRecoveryWindow(bytesAcked, bytesLost)
+	if b.guard != nil && b.guard.review.rate != 0 {
+		b.guard.review.limit(b)
+	}
 
 	// Cleanup internal state.
 	// This is where we clean up obsolete (acked or lost) packets from the bandwidth sampler.
@@ -627,6 +706,61 @@ func (b *bbrSender) bandwidthEstimate() Bandwidth {
 
 func (b *bbrSender) bandwidthForPacer() congestion.ByteCount {
 	bps := congestion.ByteCount(float64(b.PacingRate()) / float64(BytesPerSecond))
+	if b.guard != nil && b.guard.adaptive != nil {
+		bps = b.coldPacing(bps)
+		if j := b.guard.adaptive.launch; j != nil && b.mode == bbrModeStartup && b.roundTripCount <= 6 && j.canPace(b) {
+			bps = j.pace(b, bps, monotime.Now())
+		}
+	}
+	// E leaves BBR's growth estimate and cwnd intact. A fresh ACK can
+	// release the cap immediately, without re-entering STARTUP.
+	if b.guard != nil && b.guard.limited && b.mode == bbrModeStartup && b.datagramRole.Load() == 0 {
+		bps = min(bps, congestion.ByteCount(b.bandwidthEstimate()/BytesPerSecond))
+	}
+	if b.guard != nil && b.guard.steady && b.mode == bbrModeStartup && b.queueBuilding() {
+		bps = min(bps, congestion.ByteCount(b.bandwidthEstimate()/BytesPerSecond))
+	}
+	// On long paths the first few flights often leave UDP queued locally.
+	// Retain the initial ramp until ACKs account for four flights. With
+	// eight flights measured, cap excess pacing per RTT to 50 ms of
+	// delivered data. H and K may adjust the cap within BBR's rate.
+	if b.profile == ProfileSustained && b.mode == bbrModeStartup && b.datagramRole.Load() != 0 &&
+		b.bandwidthEstimate() > 0 {
+		ramp := b.datagramRamp()
+		bdp := b.getTargetCongestionWindow(1)
+		if bdp >= 4*b.initialCongestionWindow && (b.datagramRounds > 0 || ramp != nil && ramp.bridge(b, monotime.Now())) {
+			gain := 1.75
+			if bdp >= 8*b.initialCongestionWindow && b.minRtt > 0 {
+				gain = min(1.5, 1+float64(50*time.Millisecond)/float64(b.minRtt))
+			}
+			if b.guard != nil && b.guard.adaptive != nil {
+				gain = b.coldGain(gain)
+			}
+			// Both ends see the same increasing RTT. Stop accelerating the
+			// source, but leave the relay room to drain the responses already
+			// in flight. Slowing both sides can overflow the relay's UDP socket.
+			if b.datagramRole.Load() == datagramInitiator && b.minRtt > 0 &&
+				b.rttStats.SmoothedRTT() > b.minRtt+12*time.Millisecond {
+				gain = 1
+			}
+			ceiling := congestion.ByteCount(gain * float64(b.bandwidthEstimate()) / float64(BytesPerSecond))
+			ordinary := min(bps, ceiling)
+			if ramp != nil {
+				ordinary = ramp.pace(b, bps, ordinary, bdp, monotime.Now())
+			}
+			bps = ordinary
+		}
+		if ramp != nil && b.datagramRole.Load() == datagramInitiator {
+			bps = ramp.guardSource(b, bps, bdp, monotime.Now())
+		}
+	}
+	if ramp := b.datagramRamp(); ramp != nil {
+		if b.datagramRole.Load() == datagramRelay {
+			bps = ramp.relayPace(b, bps, monotime.Now())
+		} else if b.mode == bbrModeProbeBw {
+			bps = ramp.refill(b, bps, monotime.Now())
+		}
+	}
 	if bps < minBps {
 		// We need to make sure that the bandwidth value for pacer is never zero,
 		// otherwise it will go into an edge case where HasPacingBudget = false
@@ -668,12 +802,216 @@ func (b *bbrSender) getTargetCongestionWindow(gain float64) congestion.ByteCount
 
 // The target congestion window during PROBE_RTT.
 func (b *bbrSender) probeRttCongestionWindow() congestion.ByteCount {
-	return b.minCongestionWindow
+	if b.guard != nil && b.guard.streamLimit > 0 && b.InRecovery() {
+		return max(b.minCongestionWindow, min(b.probeWindow, b.recoveryWindow))
+	}
+	return max(b.minCongestionWindow, b.probeWindow)
 }
 
-func (b *bbrSender) maybeUpdateMinRtt(now monotime.Time, sampleMinRtt time.Duration) bool {
+// AwaitLongPath is set before installing the ordinary 32-packet controller.
+// Keep its bandwidth sampler and packet history intact if the first real
+// ACK qualifies for the same 64-packet start as a measured long handshake.
+func (b *bbrSender) AwaitLongPath(eligible func(minimum, smoothed, deviation time.Duration) bool) {
+	if b.profile == "" || b.profile == ProfileStandard {
+		b.firstRTT = eligible
+	}
+}
+
+func (b *bbrSender) resolveFirstRTT(acked, lost bool) {
+	if lost || b.mode != bbrModeStartup || b.roundTripCount >= 2 {
+		b.firstRTT = nil
+		return
+	}
+	if !acked || b.rttStats.MeanDeviation() <= 0 {
+		return
+	}
+	eligible := b.firstRTT
+	b.firstRTT = nil
+	if !eligible(b.rttStats.MinRTT(), b.rttStats.SmoothedRTT(), b.rttStats.MeanDeviation()) {
+		return
+	}
+	b.profile = ProfileSustained
+	w := min(2*b.initialCongestionWindow, 64*b.maxDatagramSize, b.maxCongestionWindow)
+	b.congestionWindow = max(b.congestionWindow, w)
+	b.initialCongestionWindow = max(b.initialCongestionWindow, w)
+	b.cwndToCalculateMinPacingRate = max(b.cwndToCalculateMinPacingRate, w)
+}
+
+// MarkDatagramPath is called by the CONNECT-UDP handler, not QUIC's send
+// loop. Multiple streams on the same connection set the same role.
+func (b *bbrSender) MarkDatagramPath(initiator bool) {
+	role := datagramRelay
+	if initiator {
+		role = datagramInitiator
+	}
+	b.datagramRole.Store(role)
+}
+
+// ObserveDatagramRate records demand, not a bandwidth estimate. After
+// startup the QUIC loop checks only for ongoing traffic.
+func (b *bbrSender) ObserveDatagramRate(bytesPerSecond int64) {
+	// This runs on the application goroutine. Only the send loop owns
+	// profile, including the initial ACK decision.
+	if bytesPerSecond > 0 {
+		b.datagramRate.Store(min(bytesPerSecond, 1<<30))
+	}
+}
+
+// One CONNECT-UDP stream may share a connection with later TCP requests.
+// Require new datagram trains on consecutive rounds instead of relying on
+// the permanent path marker or the last known nonzero sending rate.
+func (b *bbrSender) observeDatagramRound() {
+	if b.datagramRate.Swap(0) == 0 {
+		b.datagramRounds = 0
+	} else if b.datagramRounds < 3 {
+		b.datagramRounds++
+	}
+	b.pacer.smoothDatagrams = b.guard != nil && b.guard.steady && b.datagramRounds > 0
+}
+
+func (b *bbrSender) sizeDatagramFlight() {
+	if b.profile != ProfileSustained || b.startupSized {
+		return
+	}
+	if b.roundTripCount > 2 || b.resumeSustainedAt != 0 {
+		b.startupSized = true
+		return
+	}
+	rate := b.datagramRate.Load()
+	if rate == 0 || b.datagramRole.Load() == 0 || b.bytesInFlight < b.initialCongestionWindow/4 {
+		return
+	}
+	g := b.guard
+	recheck := g != nil && g.steady && (b.datagramRole.Load() == datagramRelay || g.adaptive != nil)
+	if recheck && rate <= g.relayRate {
+		return
+	}
+	b.startupSized = true
+	rtt := b.rttStats.MinRTT()
+	smoothed := b.rttStats.SmoothedRTT()
+	if rtt < 80*time.Millisecond || rtt > 500*time.Millisecond || smoothed <= 0 {
+		return
+	}
+	queued := smoothed > rtt+rtt/8
+	if g != nil && g.adaptive != nil {
+		if j := g.adaptive.launch; j != nil && (queued || j.retryRelay) {
+			if smoothed > rtt+rtt/4 || !j.canRetryRelay(b, monotime.Now()) {
+				return
+			}
+			j.retryRelay = queued
+			b.startupSized = !queued
+		}
+	}
+	if queued {
+		return
+	}
+	// Do not add the budget to a window already grown by ACKs. Align the
+	// initial pacing budget as well, or the old rate queues a whole RTT of
+	// datagrams. A measured rate can grow at most twofold, never shrink.
+	demand := congestion.ByteCount(rate * int64(rtt) / int64(time.Second))
+	target := min(demand, 2*b.initialCongestionWindow, b.maxCongestionWindow)
+	paceLimit := 2 * b.pacingRate
+	if recheck {
+		// The first train of replies may contain a scheduler pause.
+		// Accept a faster train only in the same two-round startup
+		// window. Freeze both ceilings before the first adjustment so
+		// successive samples can never compound the original doubling.
+		if g.relayLimit == 0 {
+			g.relayLimit = min(2*b.initialCongestionWindow, b.maxCongestionWindow)
+		}
+		if g.relayPaceLimit == 0 {
+			g.relayPaceLimit = paceLimit
+		}
+		g.relayRate = rate
+		target = min(target, g.relayLimit)
+		paceLimit = min(paceLimit, g.relayPaceLimit)
+		b.startupSized = target >= g.relayLimit
+	}
+	if g != nil && g.adaptive != nil {
+		b.startColdTrain(rate, rtt, target)
+	}
+	b.applyDatagramFlight(target, rtt, paceLimit)
+}
+
+func (b *bbrSender) applyDatagramFlight(target congestion.ByteCount, rtt time.Duration, paceLimit Bandwidth) {
+	b.congestionWindow = max(b.congestionWindow, target)
+	if target > b.initialCongestionWindow {
+		if b.pacingRate > 0 {
+			b.pacingRate = max(b.pacingRate, min(paceLimit, BandwidthFromDelta(target, rtt)))
+		}
+		b.initialCongestionWindow = target
+	}
+}
+
+func (b *bbrSender) sustainedStartupQueue() bool {
+	// Delay is measured across both directions. A download fills the
+	// peer's queue even when our only traffic is flow-control updates.
+	// Don't drain that reverse path based on its tiny delivery samples.
+	if b.profile != ProfileSustained || b.mode != bbrModeStartup ||
+		b.resumeSustainedAt != 0 || b.datagramRole.Load() != 0 || b.roundTripCount < 2 ||
+		b.minRtt < 80*time.Millisecond || b.bytesInFlight <= b.initialCongestionWindow ||
+		b.bandwidthEstimate() == 0 ||
+		b.bytesInFlight <= b.getTargetCongestionWindow(1.08) {
+		return false
+	}
+	threshold := max(10*time.Millisecond, b.minRtt/14)
+	// Large flights are still ramping up after four doublings. Give the
+	// ACK clock more headroom before interpreting a small RTT rise as
+	// persistent queueing. Actual loss always takes the original path.
+	if b.getTargetCongestionWindow(1) > 16*b.initialCongestionWindow {
+		threshold += b.minRtt / 8
+	}
+	return b.rttStats.SmoothedRTT() > b.minRtt+threshold
+}
+
+// Keep measuring the propagation delay on the normal schedule. Use the
+// pre-expiry floor, never a new inflated RTT sample, to budget the probe.
+func (b *bbrSender) sustainedProbeWindow() congestion.ByteCount {
+	if b.profile != ProfileSustained ||
+		b.minRtt < 80*time.Millisecond ||
+		b.bandwidthEstimate() == 0 || b.InRecovery() || b.numLossEventsInRound != 0 ||
+		b.roundTripCount < b.resumeSustainedAt {
+		return 0
+	}
+	rtt := b.rttStats.SmoothedRTT()
+	if rtt <= 0 || rtt > b.minRtt+b.minRtt/4 {
+		return 0
+	}
+	if b.guard != nil && b.datagramRounds == 0 {
+		if b.guard.steady && b.datagramRole.Load() == 0 {
+			return b.steadyStreamWindow(rtt)
+		}
+		return 0
+	}
+	// A paced UDP source can be app-limited for the entire connection.
+	// It may still be in STARTUP at the ten-second RTT probe. Leave room
+	// to drain and never enlarge the current flight during that probe.
+	if b.datagramRounds >= 3 && b.roundTripCount >= 8 &&
+		b.sampler.TotalBytesAcked() >= 8*b.initialCongestionWindow &&
+		b.bytesInFlight > 4*b.minCongestionWindow {
+		return min(b.getTargetCongestionWindow(0.90), b.bytesInFlight*9/10, b.congestionWindow/2, 2<<20)
+	}
+	if !b.isAtFullBandwidth {
+		return 0
+	}
+	// For a steady bulk transfer, drain at least a fifth of a measured
+	// flight. Keep the deeper probe when underfilled or already queuing.
+	if b.datagramRole.Load() == 0 && rtt <= b.minRtt+b.minRtt/10 && b.bytesInFlight >= b.getTargetCongestionWindow(0.90) {
+		return min(b.getTargetCongestionWindow(0.80), b.congestionWindow/2, 2<<20)
+	}
+	return min(b.getTargetCongestionWindow(0.65), b.congestionWindow/2, 2<<20)
+}
+
+func (b *bbrSender) maybeUpdateMinRtt(now monotime.Time, sampleMinRtt time.Duration, lost congestion.ByteCount) bool {
 	// Do not expire min_rtt if none was ever available.
 	minRttExpired := b.minRtt != 0 && now.After(b.minRttTimestamp.Add(minRttExpiry))
+	if minRttExpired && b.mode != bbrModeProbeRtt && (b.canWaitForDatagrams(now, b.minRttTimestamp, b.minRtt, lost) ||
+		(b.guard != nil && b.guard.adaptive != nil && b.deferStreamProbe(now, sampleMinRtt, lost))) {
+		minRttExpired = false
+	}
+	if minRttExpired {
+		b.beginProbeWindow()
+	}
 	if minRttExpired || sampleMinRtt < b.minRtt || b.minRtt == 0 {
 		b.minRtt = sampleMinRtt
 		b.minRttTimestamp = now
@@ -705,7 +1043,30 @@ func (b *bbrSender) enterProbeBandwidthMode(now monotime.Time) {
 	}
 
 	b.lastCycleStart = now
-	b.pacingGain = pacingGain[b.cycleCurrentOffset]
+	b.pacingGain = b.cycleGain()
+}
+
+func (b *bbrSender) cycleGain() float64 {
+	gain := pacingGain[b.cycleCurrentOffset]
+	if k := b.datagramRamp(); k != nil && b.datagramRole.Load() != 0 {
+		return k.probeGain(b, gain, b.lastCycleStart)
+	}
+	if g := b.guard; g != nil && g.adaptive != nil && g.adaptive.queue != nil {
+		if g.adaptive.queue.smoothCycle(b) {
+			return 1 + (gain-1)*0.25
+		}
+	}
+	// G keeps the smaller symmetric cycle during recovery too. Otherwise
+	// clipping a positive step while retaining a full drain can starve a
+	// long transfer under repeated, low-volume losses.
+	adaptive := b.guard != nil && b.guard.adaptive != nil
+	if b.profile == ProfileSustained && (b.guard == nil || b.guard.steady) && b.minRtt >= 80*time.Millisecond &&
+		b.datagramRole.Load() == 0 && (adaptive || b.roundTripCount >= b.resumeSustainedAt) {
+		// On a long path a full 25% gain step can build a deep queue.
+		// Keep both halves of the probe cycle symmetric.
+		return 1 + (gain-1)*0.5
+	}
+	return gain
 }
 
 // Updates the round-trip counter if a round-trip has passed.  Returns true if
@@ -750,13 +1111,13 @@ func (b *bbrSender) updateGainCyclePhase(now monotime.Time, priorInFlight conges
 			b.bytesInFlight > b.getTargetCongestionWindow(1) {
 			return
 		}
-		b.pacingGain = pacingGain[b.cycleCurrentOffset]
+		b.pacingGain = b.cycleGain()
 	}
 }
 
 // Tracks for how many round-trips the bandwidth has not increased
 // significantly.
-func (b *bbrSender) checkIfFullBandwidthReached(lastPacketSendState *sendTimeState) {
+func (b *bbrSender) checkIfFullBandwidthReached(now monotime.Time, expired bool, sample *congestionEventSample) {
 	if b.lastSampleIsAppLimited {
 		return
 	}
@@ -774,7 +1135,7 @@ func (b *bbrSender) checkIfFullBandwidthReached(lastPacketSendState *sendTimeSta
 
 	b.roundsWithoutBandwidthGain++
 	if b.roundsWithoutBandwidthGain >= b.numStartupRtts ||
-		b.shouldExitStartupDueToLoss(lastPacketSendState) {
+		(b.shouldExitStartupDueToLoss(&sample.lastPacketSendState) && !b.beginDatagramReview(now, expired, sample)) {
 		b.isAtFullBandwidth = true
 	}
 }
@@ -812,6 +1173,20 @@ func (b *bbrSender) maybeEnterOrExitProbeRtt(now monotime.Time, isRoundStart, mi
 
 	if b.mode == bbrModeProbeRtt {
 		b.sampler.OnAppLimited()
+		if b.probeWindow > 0 && (b.InRecovery() || b.numLossEventsInRound != 0) {
+			if b.retryDatagramProbe(now) {
+				b.exitingQuiescence = false
+				return
+			}
+			if cap := b.recoveryProbeLimit(); cap < b.probeWindow {
+				b.probeWindow = cap
+				b.exitProbeRttAt = 0
+			}
+		}
+		if minRttExpired && b.guard != nil && b.guard.recordProbe != nil && b.datagramRole.Load() == 0 &&
+			b.probeWindow > b.minCongestionWindow {
+			b.guard.recordProbe()
+		}
 		// b.maybeTraceStateChange(logging.CongestionStateApplicationLimited)
 
 		if b.exitProbeRttAt.IsZero() {
@@ -829,16 +1204,27 @@ func (b *bbrSender) maybeEnterOrExitProbeRtt(now monotime.Time, isRoundStart, mi
 			}
 			if now.Sub(b.exitProbeRttAt) >= 0 && b.probeRttRoundPassed {
 				b.minRttTimestamp = now
-				if !b.isAtFullBandwidth {
-					b.enterStartupMode()
-				} else {
-					b.enterProbeBandwidthMode(now)
-				}
+				b.leaveProbeRtt(now)
 			}
 		}
 	}
 
 	b.exitingQuiescence = false
+}
+
+func (b *bbrSender) leaveProbeRtt(now monotime.Time) {
+	b.probeWindow = 0
+	if g := b.guard; g != nil && g.steady {
+		g.probeStamp, g.probeMin, g.streamLimit = 0, 0, 0
+		if g.adaptive != nil {
+			g.adaptive.probeFlight = 0
+		}
+	}
+	if !b.isAtFullBandwidth {
+		b.enterStartupMode()
+	} else {
+		b.enterProbeBandwidthMode(now)
+	}
 }
 
 // Determines whether BBR needs to enter, exit or advance state of the
@@ -934,6 +1320,9 @@ func (b *bbrSender) calculateCongestionWindow(bytesAcked, excessAcked congestion
 		targetWindow += excessAcked
 	}
 
+	if b.guard != nil && b.guard.adaptive != nil && !b.isAtFullBandwidth {
+		targetWindow = b.coldWindow(targetWindow)
+	}
 	// Instead of immediately setting the target CWND as the new one, BBR grows
 	// the CWND towards |target_window| by only increasing it |bytes_acked| at a
 	// time.

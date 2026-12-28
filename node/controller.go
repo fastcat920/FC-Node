@@ -63,10 +63,10 @@ func (c *Controller) Prepare() error {
 	if err != nil {
 		return fmt.Errorf("get user list error: %s", err)
 	}
-	if c.userList == nil || len(c.userList) == 0 && node.Type != "fcn-v3" {
+	if c.userList == nil || len(c.userList) == 0 && !node.IsFCNQUIC() {
 		return errors.New("add users error: not have any user")
 	}
-	if node.Type == "fcn-v3" {
+	if node.IsFCNQUIC() {
 		if _, err := core.FCNV3LimiterUsers(c.userList); err != nil {
 			return err
 		}
@@ -91,7 +91,7 @@ func (c *Controller) Start(x *core.V2Core) error {
 		}
 	}
 	users := c.userList
-	if node.Type == "fcn-v3" {
+	if node.IsFCNQUIC() {
 		var err error
 		users, err = core.FCNV3LimiterUsers(users)
 		if err != nil {
