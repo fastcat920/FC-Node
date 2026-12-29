@@ -7,6 +7,7 @@ import (
 )
 
 type StreamStats struct {
+	GlobalDenied, ConnectionDenied, UDPGlobalDenied, UDPConnectionDenied                     uint64
 	Streams, UDPStreams, PeakStreams, Waiting                                                int
 	Admitted, Returned, Queued, QueueFull, QueueExpired, AuthFailed, SetupTimeouts, Oversize uint64
 }
@@ -95,6 +96,7 @@ func (s *Server) acquire(req, conn context.Context, c *serverConnection, udp boo
 	st := &s.capacity.stats
 	if st.Waiting >= st.MaxPendingStreams {
 		st.QueueFull++
+		st.denied(reason)
 		return reason
 	}
 	delay := time.Duration(st.StreamWaitMillis) * time.Millisecond
@@ -126,6 +128,7 @@ func (s *Server) acquire(req, conn context.Context, c *serverConnection, udp boo
 		return ""
 	}
 	st.QueueExpired++
+	st.denied(reason)
 	return reason
 }
 

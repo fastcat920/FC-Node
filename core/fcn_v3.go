@@ -35,6 +35,7 @@ type fcnV3Account struct {
 }
 
 type fcnV3Node struct {
+	metrics  outboundMetrics
 	protocol string
 	tag      string
 	server   *fcnv3.Server
@@ -98,7 +99,7 @@ func (v *V2Core) addFCNV3(tag string, info *panel.NodeInfo, limits fcnv3.Connect
 		OnConnectionRejected: func(reason string, used int, stats fcnv3.ConnectionStats) {
 			log.WithFields(log.Fields{"node_id": info.Id, "reason": reason, "used": used, "active": stats.Active, "max": stats.MaxConnections, "max_per_ip": stats.MaxConnectionsPerIP}).Warn("FCN v3 QUIC connection rejected")
 		},
-		TLSConfig: tlsConfig, EnableUDP: true, ConfigureQUIC: fcn.ApplyQUICBBR, V31Controller: fcn.NewQUICBBR,
+		TLSConfig: tlsConfig, EnableUDP: true, MeterV3: fcn.NewQUICBBR, V31Controller: fcn.NewQUICBBR,
 		OnConnectRejected: func(network, reason string) {
 			log.WithFields(log.Fields{"tag": tag, "network": network, "reason": reason}).
 				Warn("FCN v3 CONNECT rejected")
@@ -143,7 +144,8 @@ func (n *fcnV3Node) reportCapacity(nodeID int) {
 		defer os.Remove(path)
 	}
 	ticker := time.NewTicker(5 * time.Second)
-	var logged time.Time
+	var logged, lastQuality time.Time
+	var peak int
 	var level string
 	var writeFailed bool
 	defer ticker.Stop()
@@ -155,6 +157,13 @@ func (n *fcnV3Node) reportCapacity(nodeID int) {
 	var previousPacing [4]uint64
 	for {
 		stats := n.server.ConnectionStats()
+		quality := n.server.SampleQuality()
+		peak = max(peak, quality.Stalled)
+		if time.Since(lastQuality) >= time.Minute {
+			n.reportQuality(nodeID, stats, quality, peak)
+			lastQuality = time.Now()
+			peak = 0
+		}
 		if path != "" {
 			err := nodestats.Write(path, stats)
 			if err != nil && !writeFailed {
@@ -408,6 +417,7 @@ func (n *fcnV3Node) dispatch(v *xcore.Instance, setup, lifetime context.Context,
 	})
 	if target.Address.Family().IsDomain() {
 		answers, err := n.resolve(setup, target.Address.Domain())
+		n.metrics.dns.record(err != nil || len(answers) == 0, err, setup.Err())
 		if err != nil || len(answers) == 0 {
 			return nil, fcnv3.ErrRejected
 		}
@@ -436,6 +446,12 @@ func (n *fcnV3Node) dispatch(v *xcore.Instance, setup, lifetime context.Context,
 	lifetime, writer := dispatcher.WithUplinkWriter(lifetime)
 	conn, err := xcore.Dial(lifetime, v, target)
 	stopSetup()
+	udp := target.Network == xn.Network_UDP
+	stage := &n.metrics.tcp
+	if udp {
+		stage = &n.metrics.udp
+	}
+	stage.record(err != nil || setup.Err() != nil || lifetime.Err() != nil || *writer == nil, err, setup.Err())
 	if err != nil {
 		cancelDial()
 		return nil, err
@@ -445,11 +461,13 @@ func (n *fcnV3Node) dispatch(v *xcore.Instance, setup, lifetime context.Context,
 		_ = conn.Close()
 		return nil, fcnv3.ErrRejected
 	}
-	return &fcnV3DispatchConn{Conn: conn, cancel: cancelDial, uplink: *writer, udp: target.Network == xn.Network_UDP}, nil
+	return &fcnV3DispatchConn{Conn: conn, cancel: cancelDial, uplink: *writer, udp: udp, metrics: &n.metrics}, nil
 }
 
 type fcnV3DispatchConn struct {
-	cancel context.CancelFunc
+	metrics *outboundMetrics
+	first   sync.Once
+	cancel  context.CancelFunc
 	net.Conn
 	uplink buf.Writer
 	udp    bool

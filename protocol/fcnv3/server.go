@@ -31,6 +31,7 @@ type DispatchRequest struct {
 }
 
 type ServerConfig struct {
+	MeterV3              ControllerFactory // Optional instrumented controller for baseline v3.
 	V32Experiment        string            // Empty (off) or A through L. Non-empty opts into v3.1.
 	LongRTTController    ControllerFactory // Used for C through L on stable long paths.
 	EnableV31            bool              // Opt in per listener; legacy CONNECT-UDP always remains supported.
@@ -60,6 +61,7 @@ type ServerConfig struct {
 }
 
 type Server struct {
+	live                 sync.Map
 	experiment           string
 	longRTTController    ControllerFactory
 	v31Controller        ControllerFactory
@@ -102,6 +104,7 @@ type lease struct {
 
 type serverConnectionKey struct{}
 type serverConnection struct {
+	sample      trafficSample
 	path        pathMeter
 	active, udp int
 	conn        *quic.Conn
@@ -179,6 +182,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		cancel()
 		return nil, e
 	}
+	meterV3 := cfg.MeterV3
 	s.http = &http3.Server{
 		TLSConfig: tc, QUICConfig: s.quicOptions(), MaxHeaderBytes: 8192, EnableDatagrams: s.enableUDP,
 		Handler: http.HandlerFunc(s.handle),
@@ -190,7 +194,13 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 			if e != nil {
 				return ctx
 			}
-			return context.WithValue(ctx, serverConnectionKey{}, &serverConnection{conn: q, binding: binding, path: selectMeter(q, s.enableV31, s.experiment, s.v31Controller, s.longRTTController, &s.fec)})
+			path := selectMeter(q, s.enableV31, s.experiment, s.v31Controller, s.longRTTController, &s.fec)
+			if !s.enableV31 && meterV3 != nil {
+				path = selectMeter(q, true, "", meterV3, nil, &s.fec)
+			}
+			sc := &serverConnection{conn: q, binding: binding, path: path}
+			s.live.Store(q, sc)
+			return context.WithValue(ctx, serverConnectionKey{}, sc)
 		},
 	}
 	return s, nil
@@ -253,6 +263,7 @@ func (s *Server) Serve(packet net.PacketConn) error {
 			stop := context.AfterFunc(s.ctx, func() { q.CloseWithError(0, "") })
 			defer stop()
 			defer q.CloseWithError(0, "")
+			defer s.live.Delete(q)
 			_ = s.http.ServeQUICConn(q)
 		}()
 	}
